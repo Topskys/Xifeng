@@ -12,6 +12,7 @@ G39：首段起点 / 末段终点额外留 300ms（Silero 起音判定有 100–
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,24 @@ if _REQUESTED_BACKEND != "py":
 
 #: 当前生效的后端："rust" 或 "python"
 backend = "rust" if _rs is not None else "python"
+
+#: Silero 在 16kHz 下的分析窗（样本数）：512 样本 = 32ms。
+SILERO_WINDOW = 512
+
+
+def silence_to_end_frames(
+    silence_ms: int,
+    window: int = SILERO_WINDOW,
+    sample_rate: int = 16000,
+) -> int:
+    """把「连续静音多少毫秒算说完」换算成 Silero 的窗数。
+
+    双阈值滞回里的 `end_frames` 是"连续多少个低于 end_prob 的窗才收段"，
+    窗长由模型决定（16kHz 下 512 样本 = 32ms）。用户按毫秒配置，这里换算；
+    向上取整，保证实际静音阈值不小于用户设定的值。
+    """
+    ms = max(1, int(silence_ms))
+    return max(1, math.ceil(ms * sample_rate / 1000 / window))
 
 
 def _cfg_kwargs(cfg: "VadConfig") -> dict:

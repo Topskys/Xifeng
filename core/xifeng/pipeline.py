@@ -14,7 +14,7 @@ M0 的串联顺序与 spec.md §1 状态机一致，不做的部分刻意留空�
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -31,6 +31,8 @@ class PipelineConfig:
     restore_focus: bool = False
     post: postprocess.PostConfig = field(default_factory=postprocess.PostConfig)
     vad: vadlib.VadConfig = field(default_factory=vadlib.VadConfig)
+    # 连续静音多久算一句说完（毫秒）：太小会在句中停顿处切段、拼接后掉字
+    vad_silence_ms: int = 500
     # 本地模型纠错（Qwen2.5-0.5B）。默认关：开启后每句 +0.5–1.5s（G32）
     model_correct: bool = False
     # 首尾静音裁剪：治"按住不说话/说完还按着"导致的幻觉与额外 ASR 耗时
@@ -131,6 +133,15 @@ def prepare_pcm(
         timings["ms_vad"] = max(0, int((time.perf_counter() - t_vad) * 1000))
         if not segments:
             return np.zeros(0, dtype=np.int16), timings
+        # 外侧边界交给 trim：Silero 对弱起音/尾音不敏感，按它的段边界裁首尾
+        # 会把字切掉（5 句 golden 实测掉字）；VAD 只负责剔除句中的长静音。
+        # trim 关闭时仍按 VAD 边界裁，避免把长静音原样送进 ASR。
+        if trim_silence:
+            segments = (
+                [(0, len(pcm))]
+                if len(segments) == 1
+                else [(0, segments[0][1]), *segments[1:-1], (segments[-1][0], len(pcm))]
+            )
         pcm = vadlib.rebuild(pcm, segments)
 
     if len(pcm) == 0:
@@ -154,7 +165,12 @@ class Pipeline:
         sink: TraceSink | None = None,
         history_provider: object | None = None,
     ) -> None:
-        self.cfg = cfg or PipelineConfig()
+        base = cfg or PipelineConfig()
+        # 用户按毫秒配置收段静音；换算成 Silero 窗数覆盖到 VadConfig
+        self.cfg = replace(
+            base,
+            vad=replace(base.vad, end_frames=vadlib.silence_to_end_frames(base.vad_silence_ms)),
+        )
         self.sink = sink
         self.history_provider = history_provider
         self._counter = 0

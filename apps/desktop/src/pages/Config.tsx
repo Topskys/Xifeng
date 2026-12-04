@@ -121,6 +121,21 @@ export function ConfigPage({
             />
           </Row>
           <Row
+            title="切分静音间隔"
+            desc="停顿超过这个时长才认为一句说完；调大更不容易把一句话拆开"
+          >
+            <SimpleSelect
+              options={sel({
+                "500": "0.5 秒",
+                "1000": "1 秒",
+                "1500": "1.5 秒",
+                "2000": "2 秒",
+              })}
+              value={String(s.vad_silence_ms ?? 500)}
+              onValueChange={(v) => patch({ vad_silence_ms: Number(v) })}
+            />
+          </Row>
+          <Row
             title="常驻麦克风"
             desc="开启后系统录音指示灯常亮，零开流延迟，默认关闭"
           >

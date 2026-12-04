@@ -237,3 +237,38 @@ def test_probs_isolated_bursts_stay_separate() -> None:
         len(probs) * WINDOW, cfg,
     )
     assert len(segs) == 2
+
+
+# ---------------------------------------------------------------- 收段静音间隔（毫秒 → 窗数）
+
+def test_silence_to_end_frames() -> None:
+    """用户按毫秒配置收段静音，换算成 32ms 窗数并向上取整。"""
+    assert vad.silence_to_end_frames(256) == 8
+    assert vad.silence_to_end_frames(500) == 16
+    assert vad.silence_to_end_frames(1000) == 32
+    assert vad.silence_to_end_frames(1500) == 47
+    # 0/负数按最小 1 窗处理，绝不出现"0 窗就收段"
+    assert vad.silence_to_end_frames(0) == 1
+
+
+def test_prepare_pcm_vad_defers_outer_bounds_to_trim() -> None:
+    """单段时 VAD 不裁首尾：结果必须与只做 trim 完全一致（0.0% 基线）。
+
+    Silero 对弱起音/尾音不敏感，按它的段边界裁首尾会掉字；VAD 只负责剔除
+    句中长静音，外侧边界交给 trim。
+    """
+    from xifeng.pipeline import prepare_pcm
+
+    pcm = np.concatenate([_silence(0.5), synth_speech_like(1.5), _silence(0.5)])
+    vad_out, _ = prepare_pcm(pcm, use_vad=True, trim_silence=True, sample_rate=SR)
+    trim_out, _ = vad.trim(pcm, sample_rate=SR)
+    assert np.array_equal(vad_out, trim_out)
+
+
+def test_prepare_pcm_vad_keeps_vad_bounds_when_trim_off() -> None:
+    """trim 关闭时仍按 VAD 段边界裁，避免把首尾长静音原样送进 ASR。"""
+    from xifeng.pipeline import prepare_pcm
+
+    pcm = np.concatenate([_silence(0.5), synth_speech_like(1.5), _silence(0.5)])
+    vad_out, _ = prepare_pcm(pcm, use_vad=True, trim_silence=False, sample_rate=SR)
+    assert vad_out.size < pcm.size

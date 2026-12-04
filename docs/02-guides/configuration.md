@@ -14,6 +14,9 @@
 {
   "language": "zh",
   "use_itn": "1",
+  "trim_silence": "1",
+  "use_vad": "0",
+  "vad_silence_ms": "500",
   "resident_mic": "0",
   "model_correct": "0",
   "correction_history_limit": "10",
@@ -33,6 +36,9 @@
 |---|---|---|
 | `language` | `zh` | 显式指定 zh/en/ja/ko/yue；不要使用 auto |
 | `use_itn` | `1` | SenseVoice 标点与数字 ITN 打包开关，修改后重建 recognizer |
+| `trim_silence` | `1` | 首尾静音裁剪（0.0% CER 基线），建议保持开 |
+| `use_vad` | `0` | 录音段内 Silero 双阈值切分；PTT 基线默认关，开启会改变 ASR 边界、可能掉字 |
+| `vad_silence_ms` | `500` | 连续静音多久算一句说完（100–3000ms）；仅 `use_vad=1` 生效，调大更不容易把句子拆开 |
 | `resident_mic` | `0` | 默认按需开麦；开启后跨会话占用麦克风以消除冷建流等待 |
 | `model_correct` | `0` | 本地 Qwen 纠错默认关；开启会增加每句延迟 |
 | `correction_history_limit` | `10` | 最近成功注入文本的上下文轮数，允许 0–50；0 表示不带历史 |

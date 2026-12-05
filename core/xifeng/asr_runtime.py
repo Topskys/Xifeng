@@ -30,7 +30,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -89,7 +88,6 @@ class AsrRuntime:
         use_itn: bool = asr.DEFAULT_USE_ITN,
         use_vad: bool = False,
         trim_silence: bool = True,
-        vad_silence_ms: int = 500,
         vad_cfg: vadlib.VadConfig | None = None,
         trim_cfg: vadlib.TrimConfig | None = None,
         autostart_warmup: bool = True,
@@ -106,12 +104,7 @@ class AsrRuntime:
         self.use_itn = use_itn
         self.use_vad = use_vad
         self.trim_silence = trim_silence
-        #: 连续静音多久算一句说完（毫秒）；换算成 Silero 窗数写进 vad_cfg
-        self.vad_silence_ms = max(100, min(3000, int(vad_silence_ms)))
-        self.vad_cfg = replace(
-            vad_cfg or vadlib.VadConfig(),
-            end_frames=vadlib.silence_to_end_frames(self.vad_silence_ms),
-        )
+        self.vad_cfg = vad_cfg or vadlib.VadConfig()
         self.trim_cfg = trim_cfg or vadlib.TrimConfig()
         #: serve() 是否在 ready 后自动起 warmup 线程（测试/懒加载路径可关）
         self.autostart_warmup = autostart_warmup
@@ -188,7 +181,6 @@ class AsrRuntime:
         *,
         use_vad: bool | None = None,
         trim_silence: bool | None = None,
-        vad_silence_ms: int | None = None,
         model_correct: bool | None = None,
         threads: int | None = None,
         model_dir: str | None = None,
@@ -218,13 +210,6 @@ class AsrRuntime:
             self.use_vad = bool(use_vad)
         if trim_silence is not None:
             self.trim_silence = bool(trim_silence)
-        if vad_silence_ms is not None:
-            # 非构造参数：只改 VadConfig.end_frames，下一次说话生效，不重载模型
-            self.vad_silence_ms = max(100, min(3000, int(vad_silence_ms)))
-            self.vad_cfg = replace(
-                self.vad_cfg,
-                end_frames=vadlib.silence_to_end_frames(self.vad_silence_ms),
-            )
         if model_correct is not None:
             self.model_correct = bool(model_correct)
         if correction_prompt is not None:

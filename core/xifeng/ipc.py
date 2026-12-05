@@ -225,7 +225,6 @@ def _sync_runtime(api: Api, runtime: AsrRuntime) -> None:
             use_itn=getattr(s, "use_itn", None),
             use_vad=getattr(s, "use_vad", None),
             trim_silence=getattr(s, "trim_silence", None),
-            vad_silence_ms=getattr(s, "vad_silence_ms", None),
             model_correct=getattr(s, "model_correct", None),
             correction_prompt=getattr(s, "correction_prompt", None),
             correction_history_limit=getattr(s, "correction_history_limit", None),

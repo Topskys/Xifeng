@@ -15,8 +15,6 @@ export interface Settings {
   space_between_cjk_latin: boolean
   trim_silence: boolean
   use_vad: boolean
-  /** 连续静音多久算一句说完（毫秒）；仅「录音切分」开启时生效 */
-  vad_silence_ms: number
   hotkey: string
   model_dir: string
   threads: number

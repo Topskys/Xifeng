@@ -198,18 +198,3 @@ def test_legacy_model_dir_key_is_dropped_on_save():
     assert "model_dir" not in raw and "llm_model_dir" not in raw
 
 
-def test_vad_silence_defaults_to_500_and_roundtrips():
-    """收段静音间隔：旧配置缺字段按 0.5s，显式值原样保留，越界夹回范围。"""
-    config.save_raw({"language": "zh"})
-    assert user_settings.load(None).vad_silence_ms == 500
-
-    cfg = user_settings.update(user_settings.DEFAULTS, vad_silence_ms=1000)
-    assert user_settings.save(None, cfg) is True
-    assert user_settings.load(None).vad_silence_ms == 1000
-    assert config.load_raw()[0]["vad_silence_ms"] == "1000"
-
-    # 手改配置写进离谱值时不让程序起不来：夹到 [100, 3000]
-    assert user_settings.update(user_settings.DEFAULTS, vad_silence_ms=1).vad_silence_ms == 100
-    assert user_settings.update(user_settings.DEFAULTS, vad_silence_ms=9999).vad_silence_ms == 3000
-    assert user_settings.from_raw({"vad_silence_ms": "abc"}).vad_silence_ms == 500
-

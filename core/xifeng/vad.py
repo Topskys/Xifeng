@@ -12,7 +12,6 @@ G39：首段起点 / 末段终点额外留 300ms（Silero 起音判定有 100–
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,25 +36,6 @@ if _REQUESTED_BACKEND != "py":
 
 #: 当前生效的后端："rust" 或 "python"
 backend = "rust" if _rs is not None else "python"
-
-#: Silero 在 16kHz 下的分析窗（样本数）：512 样本 = 32ms。
-SILERO_WINDOW = 512
-
-
-def silence_to_end_frames(
-    silence_ms: int,
-    window: int = SILERO_WINDOW,
-    sample_rate: int = 16000,
-) -> int:
-    """把「连续静音多少毫秒算说完」换算成 Silero 的窗数。
-
-    双阈值滞回里的 `end_frames` 是"连续多少个低于 end_prob 的窗才收段"，
-    窗长由模型决定（16kHz 下 512 样本 = 32ms）。用户按毫秒配置，这里换算；
-    向上取整，保证实际静音阈值不小于用户设定的值。
-    """
-    ms = max(1, int(silence_ms))
-    return max(1, math.ceil(ms * sample_rate / 1000 / window))
-
 
 def _cfg_kwargs(cfg: "VadConfig") -> dict:
     return dict(
@@ -97,7 +77,7 @@ class VadConfig:
     start_prob: float = 0.5     # Silero：进入语音的概率阈值
     end_prob: float = 0.35      # Silero：退出语音的概率阈值（滞回）
     start_frames: int = 3       # 连续 3 帧确认进入说话
-    end_frames: int = 8         # 连续 8 帧（240ms）确认静音
+    end_frames: int = 16        # 连续 16 帧确认静音（能量 30ms≈480ms；Silero 32ms≈512ms）
     min_speech_ms: int = 250    # 短于此的段整段丢弃
     merge_gap_ms: int = 200     # 间隔小于此合并
     pad_ms: int = 60            # 两侧保留缓冲（G4）

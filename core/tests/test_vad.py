@@ -190,12 +190,12 @@ def test_probs_start_after_confirm_frames() -> None:
 
 def test_probs_end_after_silence_frames() -> None:
     cfg = VadConfig()
-    # 连续 8 窗 < end_prob 才退出；段尾不含 hangover
-    probs = [0.9] * 20 + [0.1] * 8 + [0.9] * 20
+    # 连续 16 窗（≈512ms）< end_prob 才退出；段尾不含 hangover
+    probs = [0.9] * 20 + [0.1] * 16 + [0.9] * 20
     raw = probs_to_segments(probs, cfg, WINDOW, len(probs) * WINDOW)
     assert len(raw) == 2
     assert raw[0][1] == 20 * WINDOW          # 最后一个 >= end_prob 的窗
-    assert raw[1][0] == 28 * WINDOW          # 第二段从重新确认处开始
+    assert raw[1][0] == 36 * WINDOW          # 第二段从重新确认处开始
 
 
 def test_probs_short_burst_dropped_by_finalize() -> None:
@@ -207,10 +207,10 @@ def test_probs_short_burst_dropped_by_finalize() -> None:
 
 
 def test_probs_close_bursts_merged() -> None:
-    # 注意：滞回本身会吸收 < end_frames(8窗) 的短停顿；两个 raw 段之间
-    # 至少隔 8(退出确认)+2(进入确认) 窗 ≈ 320ms，所以合并要靠调大 merge_gap
-    cfg = VadConfig(merge_gap_ms=350)
-    probs = [0.9] * 30 + [0.1] * 10 + [0.9] * 30   # 间隔 ~320ms
+    # 注意：滞回本身会吸收 < end_frames 的短停顿；默认 16 窗下段间距更大，
+    # 根本走不到合并。这里显式调回 8 窗，才能造出 < merge_gap 的间隔。
+    cfg = VadConfig(end_frames=8, merge_gap_ms=350)
+    probs = [0.9] * 30 + [0.1] * 10 + [0.9] * 30   # 间隔 ~256ms
     segs = vad._finalize(
         probs_to_segments(probs, cfg, WINDOW, len(probs) * WINDOW),
         len(probs) * WINDOW, cfg,
@@ -219,7 +219,7 @@ def test_probs_close_bursts_merged() -> None:
 
 
 def test_probs_short_pause_absorbed_by_hysteresis() -> None:
-    # 停顿 6 窗（~190ms）< end_frames=8：根本不退出，就是一段
+    # 停顿 6 窗（~190ms）< end_frames=16：根本不退出，就是一段
     cfg = VadConfig()
     probs = [0.9] * 30 + [0.1] * 6 + [0.9] * 30
     segs = vad._finalize(
@@ -239,17 +239,7 @@ def test_probs_isolated_bursts_stay_separate() -> None:
     assert len(segs) == 2
 
 
-# ---------------------------------------------------------------- 收段静音间隔（毫秒 → 窗数）
-
-def test_silence_to_end_frames() -> None:
-    """用户按毫秒配置收段静音，换算成 32ms 窗数并向上取整。"""
-    assert vad.silence_to_end_frames(256) == 8
-    assert vad.silence_to_end_frames(500) == 16
-    assert vad.silence_to_end_frames(1000) == 32
-    assert vad.silence_to_end_frames(1500) == 47
-    # 0/负数按最小 1 窗处理，绝不出现"0 窗就收段"
-    assert vad.silence_to_end_frames(0) == 1
-
+# ---------------------------------------------------------------- VAD 与首尾裁剪的分工
 
 def test_prepare_pcm_vad_defers_outer_bounds_to_trim() -> None:
     """单段时 VAD 不裁首尾：结果必须与只做 trim 完全一致（0.0% 基线）。

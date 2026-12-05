@@ -37,7 +37,7 @@ impl Default for VadConfig {
             start_prob: 0.5,
             end_prob: 0.35,
             start_frames: 3,
-            end_frames: 8,
+            end_frames: 16,
             min_speech_ms: 250,
             merge_gap_ms: 200,
             pad_ms: 60,
@@ -384,7 +384,7 @@ mod tests {
             .collect();
         let mut pcm = vec![0i16; sr / 2];
         pcm.extend_from_slice(&burst);
-        pcm.extend(std::iter::repeat(0i16).take(sr * 4 / 10)); // 400ms > merge_gap 200ms
+        pcm.extend(std::iter::repeat(0i16).take(sr * 8 / 10)); // 800ms > 收段静音 480ms，且 > merge_gap 200ms
         pcm.extend_from_slice(&burst);
         pcm.extend(std::iter::repeat(0i16).take(sr / 2));
         let cfg = VadConfig::default();
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn probs_end_hysteresis_ignores_single_dip() {
-        // 说话中间有一帧掉到 0，不该切断（end_frames=8）
+        // 说话中间有一帧掉到 0，不该切断（end_frames=16）
         let cfg = VadConfig::default();
         let mut probs = vec![0.0; 3];
         probs.extend(std::iter::repeat(0.9).take(10));

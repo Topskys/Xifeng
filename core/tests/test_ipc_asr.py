@@ -692,24 +692,6 @@ def test_settings_save_over_ipc_syncs_flags_and_threads(store: Store, fake_asr: 
     assert fake_asr["load"] == 2          # 只改开关：不再重建
 
 
-def test_settings_save_vad_silence_updates_end_frames(store: Store, fake_asr: dict) -> None:
-    """协议层：保存「切分静音间隔」→ 只改 VadConfig.end_frames，不重载模型。"""
-    rt = AsrRuntime(autostart_warmup=False, use_vad=True)
-    rt.ensure_loaded()
-    assert fake_asr["load"] == 1
-    assert rt.vad_cfg.end_frames == vad.silence_to_end_frames(500)
-
-    _ready, res = _run(
-        store, rt,
-        {"id": 1, "method": "settings_save", "params": {"vad_silence_ms": 1000}},
-    )
-    assert res["ok"] is True
-    assert rt.vad_silence_ms == 1000
-    assert rt.vad_cfg.end_frames == vad.silence_to_end_frames(1000)
-    assert rt.vad_cfg.end_frames > vad.silence_to_end_frames(500)
-    assert fake_asr["load"] == 1          # 非构造参数：不重建
-
-
 def test_settings_save_failure_keeps_saved_config(store: Store, fake_asr: dict, monkeypatch) -> None:
     """重建失败（模型坏了）不能让保存失败：设置已落 JSON，新值保留待下次加载。"""
     import xifeng.asr as asr_mod

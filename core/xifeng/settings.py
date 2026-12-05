@@ -51,7 +51,6 @@ class Settings:
     space_between_cjk_latin: bool = True
     trim_silence: bool = True            # 裁首尾静音
     use_vad: bool = False                # 录音段内 Silero 双阈值切分（非免按键）
-    vad_silence_ms: int = 500            # 连续静音多久算一句说完（太小会在停顿处切字）
     hotkey: str = hotkey.DEFAULT_KEY
     model_dir: str = ""                  # 空 = 用 paths.models_dir()
     threads: int = asr.DEFAULT_THREADS   # ASR 推理线程数
@@ -164,9 +163,6 @@ def from_raw(raw: dict) -> Settings:
         ),
         trim_silence=_as_bool(get("trim_silence"), DEFAULTS.trim_silence),
         use_vad=_as_bool(get("use_vad"), DEFAULTS.use_vad),
-        vad_silence_ms=_as_int(
-            get("vad_silence_ms"), DEFAULTS.vad_silence_ms, 100, 3000
-        ),
         hotkey=hot,
         # 当前 ASR 路径来自 config.json 的 models.current.asr（兼容旧顶层 model_dir）
         model_dir=_current_asr(raw),
@@ -233,7 +229,6 @@ def update(settings: Settings, **changes: object) -> Settings:
         space_between_cjk_latin=bool(s.space_between_cjk_latin),
         trim_silence=bool(s.trim_silence),
         use_vad=bool(s.use_vad),
-        vad_silence_ms=max(100, min(3000, int(s.vad_silence_ms))),
         hotkey=_as_choice(s.hotkey, tuple(sorted(hotkey.KEYS)), DEFAULTS.hotkey),
         model_dir=str(s.model_dir or "").strip(),
         threads=max(1, min(32, int(s.threads))),

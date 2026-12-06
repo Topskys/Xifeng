@@ -107,7 +107,7 @@ PTT 默认的能量静音裁剪不依赖该模型。
 
 后端能力（Python `AsrRuntime` + IPC）：
 - `asr_stream_begin/feed/end/cancel` 四个方法完整实现
-- 按 `FEED_INTERVAL_MS=40ms` 批次喂送、累积 `STREAM_EVAL_EVERY_FRAMES=4000` 帧（≈250ms）触发 VAD 切分
+- 按 `FEED_INTERVAL_MS=100ms` 批次喂送、累积 `STREAM_EVAL_EVERY_FRAMES=4000` 帧（≈250ms）触发 VAD 切分
 - VAD 切分后，对每个**已闭合**语音段复用 `prepare_pcm` + `asr.transcribe` 并逐段下发
 - `segments` 在 `asr_stream_feed` 的响应里同步返回；`on_segment` 回调供进程内调试
 - `asr_stream_end` 把未闭合尾音转写作为最后一片段

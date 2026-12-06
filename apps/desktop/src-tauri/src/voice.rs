@@ -38,7 +38,7 @@ const MAX_SECONDS: u64 = 60; // 单次录音上限
 const DRAIN_MS: u64 = 120; // 松手后继续收流的时长（G23 尾音）
 const COMBO_GUARD_MS: u64 = 150; // 组合键观察窗：按下后这段时间里有别的键 = 组合，不触发（G40）
 const SAMPLE_RATE: u32 = 16000; // ASR 输入采样率
-const FEED_INTERVAL_MS: u64 = 40; // 喂送窗口：每窗攒 ≥40ms 音频作为一批（P2-① 节流）
+const FEED_INTERVAL_MS: u64 = 100; // 喂送窗口：每窗攒 ≥100ms 音频作为一批（P2-① 节流）
 
 // ---------------------------------------------------------------- 无锁环形缓冲
 
@@ -337,9 +337,9 @@ impl Resampler {
 /// 起喂送线程：环形缓冲 → 下混+重采样 → base64 → asr_feed。
 /// 顺带把每批的音量（RMS 0..1）发给浮窗（`voice://level`）。
 ///
-/// 节流（P2-①）：固定 40ms 窗口——每个窗口攒到的量作为一批送出，
+/// 节流（P2-①）：固定 100ms 窗口——每个窗口攒到的量作为一批送出，
 /// 批大小不再随 IPC 速度漂移（旧实现攒到多少送多少，小批多调、
-/// 往返开销偏高）；`voice://level` 也随之稳定为约 40ms 一发。
+/// 往返开销偏高）；`voice://level` 也随之稳定为约 100ms 一发。
 fn spawn_feeder(
     ring: Arc<Ring>,
     collecting: Arc<AtomicBool>,
@@ -360,7 +360,7 @@ fn spawn_feeder(
         let empty_segs: Vec<serde_json::Value> = vec![];
         loop {
             let window = Instant::now();
-            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 40ms 的量）
+            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 100ms 的量）
             raw.clear();
             ring.drain(rate as usize * channels / 2, &mut raw);
             if raw.is_empty() {
@@ -376,7 +376,7 @@ fn spawn_feeder(
                 continue;
             }
             // 音量指示：只在录音中发。10ms 子窗 RMS 取最大——旧 popup 的
-            // last_chunk 是 ~10ms 回调块，音节尖峰直接顶满；对整批 40ms 求
+            // last_chunk 是 ~10ms 回调块，音节尖峰直接顶满；对整批 100ms 求
             // 均值会被音节空隙抹平，柱子动幅明显变小（用户实测反馈）。
             if collecting.load(Ordering::SeqCst) {
                 const WIN: usize = 160; // 16k × 10ms
@@ -509,7 +509,7 @@ fn spawn_feeder(
                     return; // 核没了：本次会话作废（编排层会感知到后续调用失败）
                 }
             }
-            // 节流：窗口起点起算 40ms——IPC 快慢只影响批大小，不影响节奏
+            // 节流：窗口起点起算 100ms——IPC 快慢只影响批大小，不影响节奏
             let spent = window.elapsed();
             if spent < interval {
                 std::thread::sleep(interval - spent);

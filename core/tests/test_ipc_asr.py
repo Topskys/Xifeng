@@ -516,14 +516,14 @@ def test_session_record_rejects_unknown_params(store: Store) -> None:
 def test_asr_feed_roundtrip_cost_budget(tmp_path: Path) -> None:
     """asr_feed IPC 往返成本（真实子进程管道，逐条计时；G3 预算佐证）。
 
-    壳按 40ms 窗口攒批喂送：每批往返必须远小于窗口，否则追不上实时。
+    壳按 100ms 窗口攒批喂送：每批往返必须远小于窗口，否则追不上实时。
     断言放宽到均值 <10ms——只抓回归（如 base64/JSON 路径劣化），不测极限。
     真实数字打印出来留档（p50/p95）。
     """
     from time import perf_counter
 
     n_batches = 20
-    batch = _pcm_bytes(0.04)  # 40ms @16k = 640 帧，与壳的窗口一致
+    batch = _pcm_bytes(0.1)  # 100ms @16k = 1600 帧，与壳的窗口一致
 
     proc = subprocess.Popen(
         [sys.executable, "-X", "utf8", "run_spike.py", "--ipc",
@@ -550,7 +550,7 @@ def test_asr_feed_roundtrip_cost_budget(tmp_path: Path) -> None:
                         "params": {"pcm_b64": _b64(batch)}})
             samples.append((perf_counter() - t0) * 1000)
             assert resp["ok"] is True
-            assert resp["result"]["frames"] == 640 * (i + 1)
+            assert resp["result"]["frames"] == (len(batch) // 2) * (i + 1)
     finally:
         try:
             proc.stdin.close()  # type: ignore[union-attr]

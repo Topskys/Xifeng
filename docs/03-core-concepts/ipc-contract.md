@@ -80,7 +80,7 @@ Python 核心退化为模型运行时。它们**不经过 `webgui.Api`**，
 | `asr_end` | `{}` | `{text, chars, ms}`。对缓冲做与 ptt_loop 相同的静音裁剪/VAD + ASR 解码；**返回原始输出，未经 postprocess**（空串合法）；`ms`=解码耗时；返回后清空缓冲 |
 | `asr_cancel` | `{}` | `{}`。丢弃缓冲（Esc 取消本次） |
 | `asr_stream_begin` | `{}` | `{}`。清空流式缓冲、重置片段索引、注册片段回调并确保模型已加载。之后的 `asr_stream_feed` 会在检测到完整语音段时转写并下发片段。 |
-| `asr_stream_feed` | `{"pcm_b64": "..."}` | `{frames: n, segments: [...]}。追加 16kHz 单声道 i16 LE 裸字节（base64）；每积累 `STREAM_EVAL_EVERY_FRAMES` 帧就用 VAD 切分，对每个已闭合语音段复用 `prepare_pcm` + `asr.transcribe` 并逐段下发：片段经 `on_segment` 回调通知，同时也包裹在响应的 `segments` 里供 stdio IPC 读取。日志只记片段索引、长度与耗时，禁止出现识别文本全文。 |
+| `asr_stream_feed` | `{"pcm_b64": "..."}` | `{frames: n, segments: [...]}。追加 16kHz 单声道 i16 LE 裸字节（base64）；每积累 `STREAM_EVAL_EVERY_FRAMES` 帧（100ms）就用 VAD 切分（流式收段静音 8 窗≈256ms，句级路径仍为 16 窗），对每个已闭合语音段复用 `prepare_pcm` + `asr.transcribe` 并逐段下发：片段经 `on_segment` 回调通知，同时也包裹在响应的 `segments` 里供 stdio IPC 读取。日志只记片段索引、长度与耗时，禁止出现识别文本全文。 |
 | `asr_stream_end` | `{}` | `{frames: 0, segments: [...]}。转写剩余缓冲作为最后一片段后清空。松手/松键时调用：把尚未闭合的尾音作为一段最终片段转写、下发，然后关闭流式会话。与壳侧注入并行，不丢最后 150–300ms（G23）。 |
 | `asr_stream_cancel` | `{}` | `{}`。丢弃流式缓冲并关闭会话（Esc 取消）。 |
 | `correct` | `{"text": "..."}` | `{applied, text, fixes, reason, ms}`。本地 LLM 纠错（`model_correct` 开关在壳侧判断，Python 侧总可用）；**G32 守卫在 `correction.check` 内**——`applied=false` 即拒绝，`text` 恒为原文，壳只在 `applied=true` 时采用；首调用付模型加载（失败粘性，绝不逐句重试）；持 `_load_lock` 与 ASR 解码互斥 |

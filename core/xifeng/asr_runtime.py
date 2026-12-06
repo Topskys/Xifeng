@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -47,8 +48,13 @@ MAX_SECONDS = 60
 MAX_FRAMES = MAX_SECONDS * SAMPLE_RATE
 
 #: 流式分段：每累积这么多新帧就重新跑一次 VAD 切分，把已闭合语音段
-#: 转成片段下发（250ms @16kHz）。
-STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.25)
+#: 转成片段下发（100ms @16kHz）。原来 250ms——评估越慢，闭合段被发现得越晚。
+STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.1)
+
+#: 流式收段静音：连续 8 窗 < end_prob 就闭合一段（Silero 32ms≈256ms）。
+#: 句级路径仍用 `VadConfig.end_frames=16`（≈512ms）：那里切早了会掉尾音；
+#: 流式每段还有 trim 兜底、松手还有 `asr_stream_end` 收尾，可以更激进地出字。
+STREAM_END_FRAMES = 8
 
 #: 支持的识别语言（与 `settings.LANGUAGES` 同源；SenseVoice 的语种清单）。
 #: G22：auto 会把普通话判成粤语，必须显式指定。
@@ -520,14 +526,17 @@ class AsrRuntime:
             self._stream_last_eval = self._stream_frames
             return []
 
-        # 语音段切分：优先 Silero（use_vad 且模型可用），否则能量法 / Rust 扩展回退
+        # 语音段切分：优先 Silero（use_vad 且模型可用），否则能量法 / Rust 扩展回退。
+        # 流式用更短的收段阈值（256ms）：宁可把一句话切碎一点，也要让字早点出来；
+        # 每段仍走 trim，句级路径的 512ms 默认值不受影响。
         if self.use_vad:
             self._ensure_vad()
         vad_inst = self._vad
+        stream_cfg = replace(self.vad_cfg, end_frames=STREAM_END_FRAMES)
         if vad_inst is not None:
-            segments = vad_inst.segment(buf, self.vad_cfg)
+            segments = vad_inst.segment(buf, stream_cfg)
         else:
-            segments = vad.segment(buf, self.vad_cfg)
+            segments = vadlib.segment(buf, stream_cfg)
 
         # 最后一段若 end == len(buf) 表示尚未检测到段后静音，视为未闭合，保留
         closed = segments[:-1] if segments and segments[-1][1] >= buf.size else segments

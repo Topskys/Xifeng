@@ -107,7 +107,8 @@ PTT 默认的能量静音裁剪不依赖该模型。
 
 后端能力（Python `AsrRuntime` + IPC）：
 - `asr_stream_begin/feed/end/cancel` 四个方法完整实现
-- 按 `FEED_INTERVAL_MS=100ms` 批次喂送、累积 `STREAM_EVAL_EVERY_FRAMES=4000` 帧（≈250ms）触发 VAD 切分
+- 按 `FEED_INTERVAL_MS=100ms` 批次喂送、累积 `STREAM_EVAL_EVERY_FRAMES=1600` 帧（≈100ms）触发 VAD 切分
+- 流式收段静音 8 窗（Silero 32ms≈256ms）；句级路径仍用 16 窗（≈512ms），互不影响
 - VAD 切分后，对每个**已闭合**语音段复用 `prepare_pcm` + `asr.transcribe` 并逐段下发
 - `segments` 在 `asr_stream_feed` 的响应里同步返回；`on_segment` 回调供进程内调试
 - `asr_stream_end` 把未闭合尾音转写作为最后一片段
@@ -115,15 +116,15 @@ PTT 默认的能量静音裁剪不依赖该模型。
 - 缓冲上限 60s（约 960000 帧），超出丢弃新数据并计一次警告日志
 
 前端现状：
-- 只在配置页保留 `streaming_enabled` 开关（`config.json` 的 `streaming_enabled`，默认开）
+- 只在配置页保留 `streaming_enabled` 开关（`config.json` 的 `streaming_enabled`，默认关）
 - `Streaming.tsx` 页面已删除，不提供逐字预览 UI
 - `voice://stream/segment`、`voice://stream/end`、`voice://stream/cancelled` 事件照常发送，供未来扩展
 
 **行为差异：**
 - **逐段注入**：说话中途切窗口，后续段会跟着切注入目标（逐段重取焦点快照）
 - **分段独立**：后处理/纠错按段独立执行，跨段上下文纠错覆盖不到
-- **首段延迟**：≈ 说完停顿（VAD 尾点 240ms）+ 250ms 评估粒度 + 单段解码 ~350ms
-- **默认开启**：配置默认 `"streaming_enabled": "1"`，下一次说话生效
+- **首段延迟**：≈ 说完停顿（流式收段 ≈256ms）+ 100ms 评估粒度 + 单段解码 ~350ms
+- **默认关闭**：配置默认 `"streaming_enabled": "0"`（句级输出是基线），打开后下一次说话生效
 
 ## 流式输出边界
 

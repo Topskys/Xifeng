@@ -869,3 +869,32 @@ def test_stream_cancel_clears_state(store: Store, fake_asr: dict) -> None:
     assert rt._stream_active is False
     assert rt._stream_frames == 0
 
+
+def test_stream_uses_faster_eval_and_shorter_end(
+    store: Store, fake_asr: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """流式：100ms 评估一次，收段阈值 8 窗；句级默认仍保持 16 窗。"""
+    import xifeng.vad as vad_mod
+
+    seen: dict[str, int] = {}
+
+    def fake_segment(buf, cfg):
+        seen["end_frames"] = cfg.end_frames
+        # 已闭合段（end < buf.size），确保 feed 内就下发
+        return [(0, max(1, len(buf) // 2))]
+
+    monkeypatch.setattr(vad_mod, "segment", fake_segment)
+    rt = AsrRuntime(autostart_warmup=False, use_vad=False)
+    assert rt.vad_cfg.end_frames == 16  # 句级路径不受流式调参影响
+
+    pcm = _pcm_bytes(0.1)  # 1600 帧 = 新的评估粒度
+    _ready, begin, feed = _run(
+        store, rt,
+        {"id": 1, "method": "asr_stream_begin", "params": {}},
+        {"id": 2, "method": "asr_stream_feed", "params": {"pcm_b64": _b64(pcm)}},
+    )
+    assert begin["ok"] is True
+    assert feed["ok"] is True
+    assert seen["end_frames"] == 8
+    assert len(feed["result"]["segments"]) == 1
+

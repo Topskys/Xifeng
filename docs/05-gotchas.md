@@ -1222,9 +1222,13 @@ index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日�
 
 修法（流式专用常量，句级路径不动）：
 - `STREAM_END_FRAMES=4`（≈128ms）、`STREAM_MERGE_GAP_MS=100ms`
-- `STREAM_EVAL_EVERY_FRAMES=800`（50ms），壳 `FEED_INTERVAL_MS=50ms`
+- `STREAM_EVAL_EVERY_FRAMES=3200`（200ms），壳 `FEED_INTERVAL_MS=100ms`（每两批评估一次）
 - `STREAM_MAX_SEGMENT_MS=1200ms`：未闭合尾段超过它就强制切分，切点取
   `target±200ms` 内能量最低的 20ms 帧（字间气口），避免劈开音节
+
+> 中途试过把评估压到 50ms（`FEED_INTERVAL_MS` 同步降到 50ms）：每批都重跑一次
+> 全量 VAD，解码线程被占满，而出字只提前约 50ms（收段要 128ms 静音才成立，
+> 评估再快也提前不了），故回调到 100ms/200ms。
 
 副作用与对策：切得更碎 → 每段独立解码、上下文变短（同音字更容易错），
 但 `final_punct=strip` 下各段尾标点会被剥掉，拼接后仍是连续文本。

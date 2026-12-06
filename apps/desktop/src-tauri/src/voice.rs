@@ -38,9 +38,9 @@ const MAX_SECONDS: u64 = 60; // 单次录音上限
 const DRAIN_MS: u64 = 120; // 松手后继续收流的时长（G23 尾音）
 const COMBO_GUARD_MS: u64 = 150; // 组合键观察窗：按下后这段时间里有别的键 = 组合，不触发（G40）
 const SAMPLE_RATE: u32 = 16000; // ASR 输入采样率
-const FEED_INTERVAL_MS: u64 = 50; // 喂送窗口：每窗攒 ≥50ms 音频作为一批（P2-① 节流）
-// 50ms 与 Python 侧 `STREAM_EVAL_EVERY_FRAMES` 对齐：收段判定（128ms 静音）
-// 只在 feed 边界发生，窗口越大出字越晚——这是"按住期间迟迟看不到字"的主因。
+const FEED_INTERVAL_MS: u64 = 100; // 喂送窗口：每窗攒 ≥100ms 音频作为一批（P2-① 节流）
+// 100ms 喂送 + Python 侧 200ms 评估粒度：每两批评估一次，闭合段最多晚一批被发现。
+// 窗口再压到 50ms 时 IPC 往返次数翻倍但出字只早 ~50ms，实测手感不划算，故取 100ms。
 
 // ---------------------------------------------------------------- 无锁环形缓冲
 
@@ -365,7 +365,7 @@ fn spawn_feeder(
         let empty_segs: Vec<serde_json::Value> = vec![];
         loop {
             let window = Instant::now();
-            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 50ms 的量）
+            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 100ms 的量）
             raw.clear();
             ring.drain(rate as usize * channels / 2, &mut raw);
             if raw.is_empty() {
@@ -536,7 +536,7 @@ fn spawn_feeder(
                     return; // 核没了：本次会话作废（编排层会感知到后续调用失败）
                 }
             }
-            // 节流：窗口起点起算 50ms——IPC 快慢只影响批大小，不影响节奏
+            // 节流：窗口起点起算 100ms——IPC 快慢只影响批大小，不影响节奏
             let spent = window.elapsed();
             if spent < interval {
                 std::thread::sleep(interval - spent);

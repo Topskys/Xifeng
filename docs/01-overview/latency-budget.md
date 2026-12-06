@@ -83,11 +83,15 @@
   不作为合并手段。
 - **2026-12-06 补（流式专用）**：流式路径不再复用句级 16 窗，改为
   `STREAM_END_FRAMES=4`（≈128ms）+ `STREAM_MERGE_GAP_MS=100ms`，评估粒度
-  `STREAM_EVAL_EVERY_FRAMES` 250ms→50ms（与壳 `FEED_INTERVAL_MS=50ms` 对齐），
+  `STREAM_EVAL_EVERY_FRAMES` 250ms→200ms（壳 `FEED_INTERVAL_MS=100ms`，即每两批
+  评估一次），
   并新增 `STREAM_MAX_SEGMENT_MS=1200ms` 的「连续说话强制切分」：VAD 只在停顿
   处闭合，一口气说下去原本要等到松手才出字（用户反馈"不是实时的"）。切点取
   `target±200ms` 内能量最低的 20ms 帧，避免劈开音节。句级路径（16 窗/512ms）
   与 golden 用例不受影响。
+  > 中途曾把评估粒度压到 50ms 并同步把喂送窗口降到 50ms：实测每两批就重跑一次
+  > 全量 VAD，解码线程被占满，而出字只提前约 50ms（收段本身要 128ms 静音才成立，
+  > 评估再快也提前不了），故回调到 100ms/200ms。
 
 ## 4. 按需开麦的代价（2026-10-30，0.22）
 

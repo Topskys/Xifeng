@@ -48,9 +48,11 @@ MAX_SECONDS = 60
 MAX_FRAMES = MAX_SECONDS * SAMPLE_RATE
 
 #: 流式分段：每累积这么多新帧就重新跑一次 VAD 切分，把已闭合语音段
-#: 转成片段下发（50ms @16kHz）。原来 250ms→100ms→50ms——评估越慢，
-#: 闭合段被发现得越晚；喂送窗口本身是 100ms，这里取 50ms 保证每次 feed 都评估。
-STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.05)
+#: 转成片段下发（200ms @16kHz）。演进：250ms→100ms→50ms→200ms——
+#: 50ms 时每次 feed 都全量重跑 VAD，CPU 开销随缓冲长度增长，而收段判定
+#: 本身要 128ms 静音才成立，评估再快也提前不了多少；200ms 在"出字够及时"
+#: 与"别把解码线程占满"之间取平衡。壳侧喂送窗口 100ms，即每两批评估一次。
+STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.2)
 
 #: 流式收段静音：连续 4 窗 < end_prob 就闭合一段（Silero 32ms≈128ms）。
 #: 句级路径仍用 `VadConfig.end_frames=16`（≈512ms）：那里切早了会掉尾音；

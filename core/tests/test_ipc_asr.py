@@ -873,7 +873,7 @@ def test_stream_cancel_clears_state(store: Store, fake_asr: dict) -> None:
 def test_stream_uses_faster_eval_and_shorter_end(
     store: Store, fake_asr: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """流式：50ms 评估一次，收段阈值 4 窗、合并间隔 100ms；句级默认仍 16 窗。"""
+    """流式：200ms 评估一次，收段阈值 4 窗、合并间隔 100ms；句级默认仍 16 窗。"""
     import xifeng.vad as vad_mod
 
     seen: dict[str, int] = {}
@@ -889,7 +889,7 @@ def test_stream_uses_faster_eval_and_shorter_end(
     assert rt.vad_cfg.end_frames == 16  # 句级路径不受流式调参影响
     assert rt.vad_cfg.merge_gap_ms == 200
 
-    pcm = _pcm_bytes(0.1)  # 1600 帧 = 新的评估粒度（50ms）
+    pcm = _pcm_bytes(0.4)  # 6400 帧 = 评估粒度（200ms）
     _ready, begin, feed = _run(
         store, rt,
         {"id": 1, "method": "asr_stream_begin", "params": {}},
@@ -900,6 +900,30 @@ def test_stream_uses_faster_eval_and_shorter_end(
     assert seen["end_frames"] == 4
     assert seen["merge_gap_ms"] == 100
     assert len(feed["result"]["segments"]) == 1
+
+
+def test_stream_skips_eval_below_threshold(
+    store: Store, fake_asr: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """不足 200ms 不跑 VAD：评估粒度是省 CPU 的那一半，不能退化成每批都重跑。"""
+    import xifeng.vad as vad_mod
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        vad_mod, "segment", lambda buf, cfg: calls.append(len(buf)) or [(0, max(1, len(buf) // 2))]
+    )
+    rt = AsrRuntime(autostart_warmup=False, use_vad=False)
+
+    _ready, _begin, feed = _run(
+        store, rt,
+        {"id": 1, "method": "asr_stream_begin", "params": {}},
+        # 1600 帧 = 100ms，正好是壳的一个喂送窗口，低于 3200 帧的评估阈值
+        {"id": 2, "method": "asr_stream_feed", "params": {"pcm_b64": _b64(_pcm_bytes(0.1))}},
+    )
+    assert feed["ok"] is True
+    assert calls == []
+    assert feed["result"]["segments"] == []
+    assert feed["result"]["frames"] == 1600
 
 
 def test_stream_force_cuts_long_unclosed_speech(

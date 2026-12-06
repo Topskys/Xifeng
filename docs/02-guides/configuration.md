@@ -107,7 +107,7 @@ PTT 默认的能量静音裁剪不依赖该模型。
 
 后端能力（Python `AsrRuntime` + IPC）：
 - `asr_stream_begin/feed/end/cancel` 四个方法完整实现
-- 壳按 `FEED_INTERVAL_MS=50ms` 批次喂送；Python 每累积 `STREAM_EVAL_EVERY_FRAMES=800` 帧（≈50ms）触发一次 VAD 切分
+- 壳按 `FEED_INTERVAL_MS=100ms` 批次喂送；Python 每累积 `STREAM_EVAL_EVERY_FRAMES=3200` 帧（≈200ms）触发一次 VAD 切分
 - 流式收段静音 **4 窗（Silero 32ms≈128ms）**、合并间隔 `STREAM_MERGE_GAP_MS=100ms`；
   句级路径仍用 16 窗（≈512ms），互不影响
 - **连续说话也会出字**：VAD 只在停顿处闭合，一口气说下去原本要等到松手。
@@ -132,7 +132,7 @@ PTT 默认的能量静音裁剪不依赖该模型。
   否则目标应用会把注入的字符当成 `Ctrl+W`/`Ctrl+A` 这类快捷键吞掉（G46）；
   不重新按下，松手时逻辑状态自然一致
 - **分段独立**：后处理/纠错按段独立执行，跨段上下文纠错覆盖不到
-- **首段延迟**：≈ 说完停顿（流式收段 ≈128ms）+ 50ms 评估粒度 + 单段解码 ~150ms；
+- **首段延迟**：≈ 说完停顿（流式收段 ≈128ms）+ 200ms 评估粒度 + 单段解码 ~150ms；
   连续说话时最迟 ≈ `STREAM_MAX_SEGMENT_MS`(1200ms) + 解码 ≈ 1.4s 出第一段
 - **默认关闭**：配置默认 `"streaming_enabled": "0"`（句级输出是基线），打开后下一次说话生效
 

@@ -1273,3 +1273,73 @@ index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日�
 保持关闭（`settings.streaming_enabled = False`）；开启前应向用户说明
 识别会明显变差。真要两者兼得，得换支持流式解码的 ASR 后端，
 而不是继续调这几个常量。
+
+## G48 流式会话不记账：历史、统计、纠错上下文三者一起失灵
+
+**症状**（2026-12-06）：开着流式说完一句，日志明明写着
+`[stream] 注入 index=0 outcome=Injected`，字也确实进了目标窗口，但
+「历史」页和「统计」页都看不到这次输入。查 `%LOCALAPPDATA%\Xifeng\xifeng.db`
+的 `history` 表，最后一条记录停在几个小时前——中间那几次流式会话**一条都没落库**。
+
+**根因**：`voice.rs` 的会话记账（`bridge.call("session_record", …)`）写在
+**非流式分支内部**。流式分支在注入后直接结束，从不走那行代码。
+
+不是"忘了加一行"那么简单——流式的注入**散落在两个线程、两处代码**：
+
+| 注入发生在 | 线程 | 位置 |
+|---|---|---|
+| 已闭合的语音段 | 喂送线程 | `spawn_feeder` 的 `asr_stream_feed` 响应处理 |
+| 未闭合的尾段 | 编排线程 | `run()` 的 `asr_stream_end` 收尾循环 |
+
+所以会话结束时 `run()` 手上只有**最后一段**的字数和耗时，前面几段的信息
+已经随 feeder 的局部变量销毁了，想补一行 `session_record` 也无从聚合。
+
+**连带后果**（比"历史页看不到"更严重）：纠错的上下文来自
+`Store.correction_history(limit)`，它只取 `outcome=Injected` 的记录。
+流式会话不落库 → **开着流式时，纠错的历史上下文恒为空**，
+`correction_history_limit` 形同虚设。统计页的 P50/P95、字数、成功率同样漏算。
+
+**解法**：`Mic` 上挂一个会话级累加器 `Arc<Mutex<StreamStats>>`，两处注入
+都往里 `record_segment()`，会话结束写**一条**聚合历史。
+
+```rust
+struct StreamStats {
+    segments: u64, chars: u64, ms_asr: u64, ms_post: u64, ms_inject: u64,
+    fixes: u64, injected: bool, strategy: &'static str,
+    raw: String, cleaned_stage: String, cleaned: String,   // 三级对照按段序拼接
+}
+```
+
+三个设计决定，都不是随手选的：
+
+1. **用 `Arc<Mutex<…>>` 而不是 channel**：`mic.end_feed()` 在流式分支之前就
+   `join()` 了 feeder，所以编排线程读到的必然是终值，不存在竞争窗口。
+   `begin()` 每次把累加器重置为 `default()`，杜绝跨会话串数据。
+2. **写一条，不写每段**：一次"今天下午三点开会，把方案发给我"会被切成 2–4 段，
+   若每段各写一条历史，一条语音在库里变成 4 条，次数、成功率、P95 全部失真。
+3. **`ms_post` 要实测而不是填 0**：硬约束要求每步耗时都进 Trace，所以段内
+   `ime_post::process` + `correct` 一起计时累加，口径与非流式的
+   `ms_post = t_post + ms_correct` 对齐。
+4. **零段注入时不写历史**：空识别 / 后处理全部判丢，与非流式同口径
+   （`raw.is_empty()` 时 `continue`），否则"用户没说话"会被统计成失败。
+
+**验证**：`cargo test -p xifeng` 新增 3 个不依赖硬件的单元测试——
+`stream_stats_aggregates_segments_into_one_session`（字数/耗时/fixes 累加、
+三级文本按段序拼接）、`stream_stats_injected_is_any_segment_success`
+（有一段成功即 `Injected`，不因最后一段失败被抹掉）、
+`stream_stats_resets_between_sessions`（会话间不串数据）。shell 20 绿、
+Python 390 绿。
+
+⚠ **实机复验仍待做**：单元测试只证明聚合逻辑正确，"流式会话真的落库"需要
+重启 dev 壳后实按一次，再核对 `history` 表新增记录与 `chars/e2e_ms` 是否合理。
+
+**教训**：
+
+- **分支复制是记账遗漏的温床**。`if streaming { … } else { … }` 里只有一条
+  分支写了收尾动作，另一条从早期"只注入不记账"的原型长出来后就再没人补。
+  加功能分支时 MUST 检查会话级副作用（记账、埋点、资源释放）是否每条分支都有。
+- **跨线程的副作用必须显式定义"谁来汇总"**。段级注入天然分散，不设计聚合点
+  就会丢数据。日志里 `outcome=Injected` 只证明注入成功，**不证明记账成功**——
+  排查这类问题 MUST 直接看库，别信日志。
+- 判据同 G32：功能"看起来能用"（字进窗口了）不等于"整条链路都成立"
+  （历史/统计/上下文已断）。

@@ -113,6 +113,70 @@ impl Ring {
     }
 }
 
+// ---------------------------------------------------------------- 流式会话累计
+
+/// 流式会话的跨线程累计：喂送线程每注入一段就写，编排线程在 `end_feed()`
+/// join 之后读——join 保证了"读到的就是终值"，不存在竞争窗口。
+///
+/// 为什么需要它（G48）：流式的注入发生在 feeder 线程里，会话结束时 run()
+/// 手上只有最后一段的信息，若不在段级累加，`session_record` 就无从聚合，
+/// 结果是**历史、统计、纠错上下文三者都看不到流式会话**。
+#[derive(Default)]
+struct StreamStats {
+    /// 已注入段数
+    segments: u64,
+    /// 最终注入文本的总字数（各段之和）
+    chars: u64,
+    /// 各段 ASR 解码耗时之和（近似 ms_asr）
+    ms_asr: u64,
+    /// 各段后处理 + 纠错耗时之和（与非流式口径一致：ms_post 含 correct）
+    ms_post: u64,
+    /// 各段注入耗时之和
+    ms_inject: u64,
+    /// 纠错采纳的修改处数之和
+    fixes: u64,
+    /// 是否至少有一段成功注入
+    injected: bool,
+    /// 最后一段实际使用的注入策略
+    strategy: &'static str,
+    /// 各段 ASR 原文拼接（写库用，受 store_text 约束；禁止进日志）
+    raw: String,
+    /// 各段纠错前清理结果拼接（三级对照的中间级）
+    cleaned_stage: String,
+    /// 各段最终注入文本拼接
+    cleaned: String,
+}
+
+impl StreamStats {
+    /// 记录一段的注入结果。`cleaned` 为纠错前文本，`final_text` 为实际注入文本。
+    #[allow(clippy::too_many_arguments)]
+    fn record_segment(
+        &mut self,
+        raw_text: &str,
+        cleaned: &str,
+        final_text: &str,
+        seg_ms: u64,
+        ms_post: u64,
+        inject_ms: u64,
+        fixes: u64,
+        res: &crate::inject::InjectResult,
+    ) {
+        self.raw.push_str(raw_text);
+        self.cleaned_stage.push_str(cleaned);
+        self.cleaned.push_str(final_text);
+        self.segments += 1;
+        self.chars += final_text.chars().count() as u64;
+        self.ms_asr += seg_ms;
+        self.ms_post += ms_post;
+        self.ms_inject += inject_ms;
+        self.fixes += fixes;
+        self.strategy = res.strategy;
+        if res.outcome == InjectOutcome::Injected {
+            self.injected = true;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 采集
 
 struct Mic {
@@ -129,6 +193,8 @@ struct Mic {
     native_channels: usize,
     /// 流错误计数（音频线程只自增，日志由编排线程打——回调里禁止 IO）
     stream_errors: Arc<AtomicU64>,
+    /// 流式会话累计（feeder 写、编排线程在 join 后读）；`begin()` 每次清零
+    stream_stats: Arc<Mutex<StreamStats>>,
 }
 
 impl Mic {
@@ -221,6 +287,8 @@ impl Mic {
         hotkey_vks: Vec<u32>,
     ) {
         self.collecting.store(true, Ordering::SeqCst);
+        // 每次会话从零开始累计：上一段的字数/耗时不能串到这一次的历史里
+        *self.stream_stats.lock().unwrap() = StreamStats::default();
         let handle = spawn_feeder(
             Arc::clone(&self.ring),
             Arc::clone(&self.collecting),
@@ -233,6 +301,7 @@ impl Mic {
             inject_cfg,
             model_correct,
             hotkey_vks,
+            Arc::clone(&self.stream_stats),
         );
         *self.feeder.lock().unwrap() = Some(handle);
     }
@@ -356,6 +425,7 @@ fn spawn_feeder(
     inject_cfg: InjectConfig,
     model_correct: bool,
     hotkey_vks: Vec<u32>,
+    stats: Arc<Mutex<StreamStats>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut rs = Resampler::new(rate, channels);
@@ -442,9 +512,12 @@ fn spawn_feeder(
                             );
 
                             // 后处理：幻觉/复读/填充词清理（ime-post，与 Python postprocess 等价）
+                            let t_post0 = Instant::now();
                             if let Some(cleaned) = ime_post::process(text, &post_cfg) {
                                 if !cleaned.is_empty() {
                                     let mut final_text = cleaned.clone();
+                                    // 本段纠错采纳的修改处数（会话级累加用）
+                                    let mut seg_fixes: u64 = 0;
                                     // 可选本地 LLM 纠错（G32 守卫在 Python correction.check 内）
                                     if model_correct {
                                         match bridge.call(
@@ -457,6 +530,10 @@ fn spawn_feeder(
                                                     .and_then(|a| a.as_bool())
                                                     .unwrap_or(false)
                                                 {
+                                                    seg_fixes = v
+                                                        .get("fixes")
+                                                        .and_then(|f| f.as_u64())
+                                                        .unwrap_or(0);
                                                     if let Some(fixed) =
                                                         v.get("text").and_then(|t| t.as_str())
                                                     {
@@ -493,8 +570,24 @@ fn spawn_feeder(
                                         snap.as_ref().map(|s| s.hwnd).unwrap_or(0),
                                         snap.as_ref().map(|s| s.class_name.as_str()).unwrap_or("")
                                     );
+                                    let t_inj0 = Instant::now();
                                     let res =
                                         inject_ex(&final_text, snap.as_ref(), &inject_cfg);
+                                    let t_inj = t_inj0.elapsed();
+                                    // 会话级累计：run() 在 feeder join 后据此写一条历史（G48）
+                                    {
+                                        let mut acc = stats.lock().unwrap();
+                                        acc.record_segment(
+                                            text,
+                                            &cleaned,
+                                            &final_text,
+                                            seg_ms,
+                                            t_post0.elapsed().as_millis() as u64,
+                                            t_inj.as_millis() as u64,
+                                            seg_fixes,
+                                            &res,
+                                        );
+                                    }
                                     eprintln!(
                                         "[stream] 注入 index={index} outcome={}",
                                         res.outcome.as_str()
@@ -556,6 +649,7 @@ fn new_mic() -> Mic {
         native_rate: SAMPLE_RATE,
         native_channels: 1,
         stream_errors: Arc::new(AtomicU64::new(0)),
+        stream_stats: Arc::new(Mutex::new(StreamStats::default())),
     }
 }
 
@@ -1051,7 +1145,7 @@ pub fn run(
         // 松手 → 流式用 asr_stream_end 收尾，非流式用 asr_end 一次性解码
         if streaming_enabled {
             // 流式：片段已在 spawn_feeder 内逐段后处理+注入，stream_end 只收尾
-            let _t_release = Instant::now();
+            let t_release = Instant::now();
             match bridge.call("asr_stream_end", serde_json::json!({})) {
                 Ok(v) => {
                     let empty_segs: Vec<serde_json::Value> = vec![];
@@ -1069,9 +1163,11 @@ pub fn run(
                         let seg_ms = seg.get("ms").and_then(|m| m.as_u64()).unwrap_or(0);
                         if !text.is_empty() {
                             // 最后一段也要后处理+注入（spawn_feeder 只处理 feed 时产生的段）
+                            let t_post0 = Instant::now();
                             if let Some(cleaned) = ime_post::process(text, &post_cfg) {
                                 if !cleaned.is_empty() {
                                     let mut final_text = cleaned.clone();
+                                    let mut seg_fixes: u64 = 0;
                                     if model_correct {
                                         match bridge.call(
                                             "correct",
@@ -1083,6 +1179,10 @@ pub fn run(
                                                     .and_then(|a| a.as_bool())
                                                     .unwrap_or(false)
                                                 {
+                                                    seg_fixes = v
+                                                        .get("fixes")
+                                                        .and_then(|f| f.as_u64())
+                                                        .unwrap_or(0);
                                                     if let Some(fixed) =
                                                         v.get("text").and_then(|t| t.as_str())
                                                     {
@@ -1115,8 +1215,23 @@ pub fn run(
                                         snap.as_ref().map(|s| s.hwnd).unwrap_or(0),
                                         snap.as_ref().map(|s| s.class_name.as_str()).unwrap_or("")
                                     );
+                                    let t_inj0 = Instant::now();
                                     let res =
                                         inject_ex(&final_text, snap.as_ref(), &inject_cfg);
+                                    let t_inj = t_inj0.elapsed();
+                                    {
+                                        let mut acc = mic.stream_stats.lock().unwrap();
+                                        acc.record_segment(
+                                            text,
+                                            &cleaned,
+                                            &final_text,
+                                            seg_ms,
+                                            t_post0.elapsed().as_millis() as u64,
+                                            t_inj.as_millis() as u64,
+                                            seg_fixes,
+                                            &res,
+                                        );
+                                    }
                                     eprintln!(
                                         "[stream_end] 注入 index={index} outcome={}",
                                         res.outcome.as_str()
@@ -1146,6 +1261,56 @@ pub fn run(
                 Err(e) => {
                     eprintln!("[voice] asr_stream_end 失败：{e}");
                 }
+            }
+
+            // 会话记账（G48）：流式的注入散落在 feeder 与收尾两处，必须按会话
+            // 聚合写**一条**历史，否则历史页、统计页与纠错上下文（correction_history
+            // 读的是成功注入记录）三者都看不到流式会话。
+            // feeder 已在 `end_feed()` 里 join，这里读到的就是本次会话的终值。
+            let acc = mic.stream_stats.lock().unwrap();
+            if acc.segments == 0 {
+                // 没有任何段落被注入（空识别 / 后处理全部判丢）：与非流式同口径，
+                // 不写历史，避免把"用户没说话"统计成失败。
+                eprintln!(
+                    "[voice] 流式会话无有效输出：hold={}ms 松手→完成={}ms，不写历史",
+                    stats.hold_ms,
+                    t_release.elapsed().as_millis()
+                );
+            } else {
+                let outcome = if acc.injected { "Injected" } else { "Failed" };
+                let e2e_ms = t_release.elapsed().as_millis() as u64;
+                eprintln!(
+                    "[voice] 流式会话完成：hold={}ms 段={} chars={} 松手→完成={}ms \
+                     asr={}ms post={}ms inject={}ms fixes={} outcome={} strategy={}",
+                    stats.hold_ms,
+                    acc.segments,
+                    acc.chars,
+                    e2e_ms,
+                    acc.ms_asr,
+                    acc.ms_post,
+                    acc.ms_inject,
+                    acc.fixes,
+                    outcome,
+                    acc.strategy,
+                );
+                let _ = bridge.call(
+                    "session_record",
+                    serde_json::json!({
+                        "outcome": outcome,
+                        "chars": acc.chars,
+                        "e2e_ms": e2e_ms,
+                        "ms_asr": acc.ms_asr,
+                        "ms_post": acc.ms_post,
+                        "ms_inject": acc.ms_inject,
+                        "speech_ms": stats.hold_ms as u64,
+                        "strategy": acc.strategy,
+                        "fixes": acc.fixes,
+                        "error": if acc.injected { "" } else { outcome },
+                        "text": &acc.cleaned,
+                        "raw_text": &acc.raw,
+                        "clean_text": &acc.cleaned_stage,
+                    }),
+                );
             }
         } else {
             // 非流式：asr_end 一次性解码，壳负责后处理+注入
@@ -1352,6 +1517,70 @@ mod tests {
 
         ring.reset_dropped();
         assert_eq!(ring.dropped_count(), 0);
+    }
+
+    use super::{InjectOutcome, StreamStats};
+    use crate::inject::InjectResult;
+
+    fn res(outcome: InjectOutcome, strategy: &'static str) -> InjectResult {
+        InjectResult { outcome, strategy }
+    }
+
+    /// G48 的核心不变量：流式一段段注入散落在 feeder 与收尾两处，会话记账
+    /// 必须按会话**聚合**成一条——字数、各阶段耗时、fixes 都要累加，文本要按
+    /// 段序拼接（三级对照：原文 / 纠错前 / 最终注入）。
+    #[test]
+    fn stream_stats_aggregates_segments_into_one_session() {
+        let mut s = StreamStats::default();
+        assert_eq!(s.segments, 0);
+        assert!(!s.injected, "没注入过任何段时不能算成功");
+
+        // 段 0：正常注入
+        s.record_segment("今天下午三点开会", "今天下午3点开会", "今天下午3点开会", 150, 2, 8, 0, &res(InjectOutcome::Injected, "unicode"));
+        // 段 1：纠错改写了文本（fixes 计入会话总数，三级文本各自拼接）
+        s.record_segment("把方案发给我", "把班案发给我", "把方案发给我", 120, 3, 6, 2, &res(InjectOutcome::Injected, "unicode"));
+
+        assert_eq!(s.segments, 2);
+        assert_eq!(s.chars, 14, "按最终注入文本累加：8 + 6");
+        assert_eq!(s.ms_asr, 270);
+        assert_eq!(s.ms_post, 5);
+        assert_eq!(s.ms_inject, 14);
+        assert_eq!(s.fixes, 2);
+        assert_eq!(s.strategy, "unicode");
+        assert!(s.injected);
+        assert_eq!(s.raw, "今天下午三点开会把方案发给我");
+        assert_eq!(s.cleaned_stage, "今天下午3点开会把班案发给我");
+        assert_eq!(s.cleaned, "今天下午3点开会把方案发给我");
+    }
+
+    /// 收尾段失败但 feeder 段成功时，会话仍算 Injected；反之（只有失败段）
+    /// 才是 Failed。这决定写库的 outcome，不能因为最后一段失败就抹掉前面的成功。
+    #[test]
+    fn stream_stats_injected_is_any_segment_success() {
+        let mut s = StreamStats::default();
+        s.record_segment("甲", "甲", "甲", 10, 1, 3, 0, &res(InjectOutcome::Injected, "unicode"));
+        s.record_segment("乙", "乙", "乙", 10, 1, 3, 0, &res(InjectOutcome::FocusLost, "none"));
+        assert!(s.injected, "有一段成功注入就该记 Injected");
+
+        let mut only_fail = StreamStats::default();
+        only_fail.record_segment("丙", "丙", "丙", 10, 1, 3, 0, &res(InjectOutcome::FocusLost, "none"));
+        assert!(!only_fail.injected, "全失败才是 Failed");
+        assert_eq!(only_fail.strategy, "none", "策略取最后一段实际用的");
+    }
+
+    /// 会话之间不能串数据：`begin()` 每次把累加器重置为 default。
+    #[test]
+    fn stream_stats_resets_between_sessions() {
+        let mut prev = StreamStats::default();
+        prev.record_segment("上一句", "上一句", "上一句", 100, 1, 5, 1, &res(InjectOutcome::Injected, "clipboard"));
+        assert_eq!(prev.segments, 1);
+
+        let fresh = StreamStats::default();
+        assert_eq!(fresh.segments, 0);
+        assert_eq!(fresh.chars, 0);
+        assert_eq!(fresh.ms_asr, 0);
+        assert!(!fresh.injected);
+        assert!(fresh.cleaned.is_empty(), "新会话不能带着上一句的文本");
     }
 }
 

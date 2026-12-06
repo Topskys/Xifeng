@@ -29,7 +29,7 @@ use base64::Engine;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::hotkey::{self, Hook, VK_ESCAPE};
-use crate::inject::{inject_ex, snapshot_focus, InjectConfig, InjectOutcome, InjectStrategy};
+use crate::inject::{inject_ex, key_up, snapshot_focus, InjectConfig, InjectOutcome, InjectStrategy};
 use crate::py::PythonBridge;
 
 // 时序常量（与 hotkey.py 的默认值一致）
@@ -38,7 +38,9 @@ const MAX_SECONDS: u64 = 60; // 单次录音上限
 const DRAIN_MS: u64 = 120; // 松手后继续收流的时长（G23 尾音）
 const COMBO_GUARD_MS: u64 = 150; // 组合键观察窗：按下后这段时间里有别的键 = 组合，不触发（G40）
 const SAMPLE_RATE: u32 = 16000; // ASR 输入采样率
-const FEED_INTERVAL_MS: u64 = 100; // 喂送窗口：每窗攒 ≥100ms 音频作为一批（P2-① 节流）
+const FEED_INTERVAL_MS: u64 = 50; // 喂送窗口：每窗攒 ≥50ms 音频作为一批（P2-① 节流）
+// 50ms 与 Python 侧 `STREAM_EVAL_EVERY_FRAMES` 对齐：收段判定（128ms 静音）
+// 只在 feed 边界发生，窗口越大出字越晚——这是"按住期间迟迟看不到字"的主因。
 
 // ---------------------------------------------------------------- 无锁环形缓冲
 
@@ -216,6 +218,7 @@ impl Mic {
         post_cfg: ime_post::PostConfig,
         inject_cfg: InjectConfig,
         model_correct: bool,
+        hotkey_vks: Vec<u32>,
     ) {
         self.collecting.store(true, Ordering::SeqCst);
         let handle = spawn_feeder(
@@ -229,6 +232,7 @@ impl Mic {
             post_cfg,
             inject_cfg,
             model_correct,
+            hotkey_vks,
         );
         *self.feeder.lock().unwrap() = Some(handle);
     }
@@ -351,6 +355,7 @@ fn spawn_feeder(
     post_cfg: ime_post::PostConfig,
     inject_cfg: InjectConfig,
     model_correct: bool,
+    hotkey_vks: Vec<u32>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut rs = Resampler::new(rate, channels);
@@ -360,7 +365,7 @@ fn spawn_feeder(
         let empty_segs: Vec<serde_json::Value> = vec![];
         loop {
             let window = Instant::now();
-            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 100ms 的量）
+            // 一次最多取 ~0.5s 原生数据（积压时的上限；正常一个窗口约 50ms 的量）
             raw.clear();
             ring.drain(rate as usize * channels / 2, &mut raw);
             if raw.is_empty() {
@@ -421,8 +426,10 @@ fn spawn_feeder(
                                 .and_then(|i| i.as_u64())
                                 .unwrap_or(0) as u32;
                             let text = seg.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                            let _chars = seg.get("chars").and_then(|c| c.as_u64()).unwrap_or(0);
-                            let _seg_ms = seg.get("ms").and_then(|m| m.as_u64()).unwrap_or(0);
+                            let chars = seg.get("chars").and_then(|c| c.as_u64()).unwrap_or(0);
+                            let seg_ms = seg.get("ms").and_then(|m| m.as_u64()).unwrap_or(0);
+                            // 只记长度/耗时/结果，禁止落识别文本（隐私硬约束）
+                            eprintln!("[stream] 段 index={index} chars={chars} ms={seg_ms}");
 
                             // 推送段识别事件到前端（index / text / status）
                             let _ = app.emit(
@@ -473,9 +480,25 @@ fn spawn_feeder(
                                     }
 
                                     // 注入前校验焦点：快照仍在当前窗口才注入
+                                    // 热键此时仍按住：先抬起触发键（Ctrl/Shift），
+                                    // 否则注入的字符会被当成快捷键组合（Ctrl+W 关标签页），
+                                    // 表现为"输入框里没字"。key_up 带 MAGIC，钩子忽略。
+                                    for &vk in &hotkey_vks {
+                                        key_up(vk as u16);
+                                    }
                                     let snap = snapshot_focus();
+                                    // 诊断：注入前的前台窗口（浮窗若抢焦点，这里会看到 overlay 的类名）
+                                    eprintln!(
+                                        "[stream] 注入前前台=0x{:x} class={:?}",
+                                        snap.as_ref().map(|s| s.hwnd).unwrap_or(0),
+                                        snap.as_ref().map(|s| s.class_name.as_str()).unwrap_or("")
+                                    );
                                     let res =
                                         inject_ex(&final_text, snap.as_ref(), &inject_cfg);
+                                    eprintln!(
+                                        "[stream] 注入 index={index} outcome={}",
+                                        res.outcome.as_str()
+                                    );
                                     let _ = app.emit(
                                         "voice://stream/end",
                                         serde_json::json!({
@@ -490,7 +513,11 @@ fn spawn_feeder(
                                             "outcome": res.outcome.as_str(),
                                         }),
                                     );
+                                } else {
+                                    eprintln!("[stream] 后处理为空 index={index}");
                                 }
+                            } else {
+                                eprintln!("[stream] 后处理丢弃 index={index} chars={chars}");
                             }
                         }
                     }
@@ -509,7 +536,7 @@ fn spawn_feeder(
                     return; // 核没了：本次会话作废（编排层会感知到后续调用失败）
                 }
             }
-            // 节流：窗口起点起算 100ms——IPC 快慢只影响批大小，不影响节奏
+            // 节流：窗口起点起算 50ms——IPC 快慢只影响批大小，不影响节奏
             let spent = window.elapsed();
             if spent < interval {
                 std::thread::sleep(interval - spent);
@@ -686,6 +713,18 @@ impl VoiceSettings {
             .call("bootstrap", serde_json::json!({}))
             .ok()
             .and_then(|v| v.get("settings").cloned());
+        // 诊断：设置读不到时下面全部走默认值，症状是「界面开了、壳没生效」。
+        // 只打印配置项，不含识别文本。
+        match &settings {
+            Some(s) => eprintln!(
+                "[voice] 设置：streaming={} inject={} correct={} hotkey={}",
+                s.get("streaming_enabled").map(|v| v.to_string()).unwrap_or_default(),
+                s.get("inject_strategy").map(|v| v.to_string()).unwrap_or_default(),
+                s.get("model_correct").map(|v| v.to_string()).unwrap_or_default(),
+                s.get("hotkey").map(|v| v.to_string()).unwrap_or_default(),
+            ),
+            None => eprintln!("[voice] ⚠ bootstrap 未返回 settings，全部按默认值"),
+        }
         let key = settings
             .as_ref()
             .and_then(|s| s.get("hotkey"))
@@ -787,18 +826,20 @@ pub fn run(
     app: AppHandle,
     cfg: Arc<Mutex<VoiceSettings>>,
 ) {
+    eprintln!("[voice] 编排线程启动，读取设置…");
     {
         let mut slot = cfg.lock().unwrap();
         *slot = VoiceSettings::load(&bridge); // 首次装载（命令热更前这里也可能被调）
         let s = &*slot;
         eprintln!(
             "[voice] 按住热键说话，松开输入；Esc 取消；{} \
-             （热键按键={:?} 注入策略={:?} 填充词={:?} 纠错={}）",
+             （热键按键={:?} 注入策略={:?} 填充词={:?} 纠错={} 流式={}）",
             if s.resident_mic { "常驻麦克风（指示灯常亮，按下零开流延迟）" } else { "按需开麦" },
             s.vks,
             s.inject_cfg.strategy,
             s.post_cfg.filler_level,
-            if s.model_correct { "开" } else { "关" }
+            if s.model_correct { "开" } else { "关" },
+            if s.streaming_enabled { "开" } else { "关" }
         );
     }
     if !hook.active() {
@@ -887,6 +928,14 @@ pub fn run(
 
         // Python 版先取焦点快照再录音（注入前校验"还是不是同一个窗口"）
         let snap = snapshot_focus();
+        // 诊断：会话开始时的前台窗口（流式注入发生在浮窗可见期间，
+        // 若浮窗抢了焦点，注入会打到浮窗上——这条日志用于排除该假设）
+        eprintln!(
+            "[voice] 会话开始 流式={} 前台=0x{:x} class={:?}",
+            if streaming_enabled { "开" } else { "关" },
+            snap.as_ref().map(|s| s.hwnd).unwrap_or(0),
+            snap.as_ref().map(|s| s.class_name.as_str()).unwrap_or("")
+        );
 
         // 开流失败的兜底：会话开始处补开一次（正常路径流已在跑，跳过）
         if !mic.running() {
@@ -914,6 +963,7 @@ pub fn run(
             post_cfg.clone(),
             inject_cfg.clone(),
             model_correct,
+            vks.clone(),
         );
         // 按住时长从**按下瞬间**算（含 150ms 观察窗），否则误触判定会少算这段
         let t0 = t_press;
@@ -952,6 +1002,10 @@ pub fn run(
             std::thread::sleep(Duration::from_millis(hotkey::POLL_MS));
         }
         stats.hold_ms = t0.elapsed().as_millis();
+        eprintln!(
+            "[voice] 松开 按住={}ms 取消={} 组合={} 截断={}",
+            stats.hold_ms, stats.cancelled, stats.combo, stats.truncated
+        );
 
         // 取消时立刻收工；正常结束多收 drain_ms，把宿主缓冲里的尾音捞回来（G23）
         if !stats.cancelled {
@@ -1050,9 +1104,23 @@ pub fn run(
                                             }
                                         }
                                     }
+                                    // 收尾注入：正常松手时触发键已抬起；60s 截断时用户
+                                    // 仍按住，这里同样要先抬键，否则字符被当快捷键吞掉。
+                                    for &vk in &vks {
+                                        key_up(vk as u16);
+                                    }
                                     let snap = snapshot_focus();
+                                    eprintln!(
+                                        "[stream_end] 注入前前台=0x{:x} class={:?}",
+                                        snap.as_ref().map(|s| s.hwnd).unwrap_or(0),
+                                        snap.as_ref().map(|s| s.class_name.as_str()).unwrap_or("")
+                                    );
                                     let res =
                                         inject_ex(&final_text, snap.as_ref(), &inject_cfg);
+                                    eprintln!(
+                                        "[stream_end] 注入 index={index} outcome={}",
+                                        res.outcome.as_str()
+                                    );
                                     let _ = app.emit(
                                         "voice://stream/end",
                                         serde_json::json!({

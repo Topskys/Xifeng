@@ -48,13 +48,23 @@ MAX_SECONDS = 60
 MAX_FRAMES = MAX_SECONDS * SAMPLE_RATE
 
 #: 流式分段：每累积这么多新帧就重新跑一次 VAD 切分，把已闭合语音段
-#: 转成片段下发（100ms @16kHz）。原来 250ms——评估越慢，闭合段被发现得越晚。
-STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.1)
+#: 转成片段下发（50ms @16kHz）。原来 250ms→100ms→50ms——评估越慢，
+#: 闭合段被发现得越晚；喂送窗口本身是 100ms，这里取 50ms 保证每次 feed 都评估。
+STREAM_EVAL_EVERY_FRAMES = int(SAMPLE_RATE * 0.05)
 
-#: 流式收段静音：连续 8 窗 < end_prob 就闭合一段（Silero 32ms≈256ms）。
+#: 流式收段静音：连续 4 窗 < end_prob 就闭合一段（Silero 32ms≈128ms）。
 #: 句级路径仍用 `VadConfig.end_frames=16`（≈512ms）：那里切早了会掉尾音；
 #: 流式每段还有 trim 兜底、松手还有 `asr_stream_end` 收尾，可以更激进地出字。
-STREAM_END_FRAMES = 8
+STREAM_END_FRAMES = 4
+
+#: 流式段间合并阈值：必须 < `STREAM_END_FRAMES` 对应的静音时长，否则
+#: 「128ms 停顿已闭合」又被 `VadConfig.merge_gap_ms=200` 合并回去，收段等于没调。
+STREAM_MERGE_GAP_MS = 100
+
+#: 连续说话强制切分：VAD 要等到停顿才闭合，一口气说下去就迟迟不出字
+#: （用户反馈「不是实时的」）。未闭合段超过这个长度就在能量低谷切一刀，
+#: 先把前半段转写出来，后半段留到下一轮。
+STREAM_MAX_SEGMENT_MS = 1200
 
 #: 支持的识别语言（与 `settings.LANGUAGES` 同源；SenseVoice 的语种清单）。
 #: G22：auto 会把普通话判成粤语，必须显式指定。
@@ -74,6 +84,31 @@ def _as_int(value: object, key: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"session_record.{key} 必须是整数")
     return int(value)
+
+
+def _low_energy_cut(pcm: np.ndarray, start: int, target: int, span_ms: int = 200) -> int:
+    """在 `target ±span_ms` 内找能量最低的 20ms 帧中心，作为强制切分点。
+
+    连续说话时 VAD 不会闭合，只能在段中切一刀；切在能量低谷（字间/气口）
+    比直接按样本数硬切更不容易把音节劈开。找不到候选时退回 `target`。
+    """
+    frame = int(SAMPLE_RATE * 0.02)
+    span = int(SAMPLE_RATE * span_ms / 1000)
+    lo = max(start, target - span)
+    hi = min(len(pcm) - frame, target + span)
+    if hi <= lo:
+        return min(max(target, start), len(pcm))
+    best = target
+    best_energy: float | None = None
+    i = lo
+    while i + frame <= hi:
+        chunk = pcm[i : i + frame].astype(np.float64)
+        energy = float(np.dot(chunk, chunk))
+        if best_energy is None or energy < best_energy:
+            best_energy = energy
+            best = i + frame // 2
+        i += frame
+    return best
 
 
 class AsrRuntime:
@@ -465,10 +500,13 @@ class AsrRuntime:
 
         松手/松键时调用：把尚未闭合的尾音作为一段最终片段转写、下发，然后关
         闭流式会话。与壳侧注入并行，不丢最后 150–300ms（G23）。
+
+        尾段全静音时不送 ASR：强制切分后剩下的往往只是句尾静音，硬转写会
+        吐「没。」这类幻觉（实测 4.5s 样例）。先过一遍 VAD 确认有语音。
         """
         segments: list[dict] = []
         pcm = self._stream_take()
-        if pcm.size:
+        if pcm.size and self._stream_tail_has_speech(pcm):
             text, chars, ms = self._transcribe_segment(pcm)
             idx = self._stream_seg_index
             self._stream_seg_index += 1
@@ -481,6 +519,37 @@ class AsrRuntime:
             segments = [{"index": idx, "text": text, "chars": chars, "ms": ms}]
         self._stream_active = False
         return {"frames": 0, "segments": segments}
+
+    def _stream_tail_has_speech(self, pcm: np.ndarray) -> bool:
+        """尾段是否含语音；纯静音返回 False（避免句尾幻觉）。
+
+        判据用能量，**不用** VAD：Silero 起音判定有 100–250ms 延迟，用户
+        可能正好在最后一个音节上松手，拿 VAD 判会把最后一个字整段丢掉。
+        这里只看「峰值帧明显高于底噪，且有声音帧累计 ≥120ms」，与
+        `TrimConfig` 同口径（`abs_floor` / `peak_ratio` / `noise_ratio`）。
+        """
+        cfg = self.trim_cfg
+        frame = int(self.sample_rate * cfg.frame_ms / 1000)
+        if frame <= 0 or pcm.size < frame * 2:
+            return False
+        n = pcm.size // frame
+        frames = pcm[: n * frame].reshape(n, frame).astype(np.float64)
+        rms = np.sqrt(np.mean(frames**2, axis=1))
+        peak = float(rms.max())
+        floor = float(cfg.abs_floor)
+        if peak < floor:
+            return False
+        noise = float(np.percentile(rms, 20))
+        # 底噪判据要给「整段一样响」的信号留活路（音调/音乐/满幅噪声）：
+        # 若 noise*ratio 超过峰值，说明根本没有安静区，退化成 0.9*peak，
+        # 只有持续 ≥120ms 的高能区才算有声——噪声的峰值是尖的，过不了。
+        threshold = max(
+            peak * cfg.peak_ratio,
+            min(noise * cfg.noise_ratio, peak * 0.9),
+            floor,
+        )
+        voiced = int((rms >= threshold).sum()) * frame
+        return voiced >= int(self.sample_rate * 0.12)
 
     def stream_cancel(self) -> dict:
         """`asr_stream_cancel` → {}：丢弃流式缓冲并关闭会话（Esc 取消）。"""
@@ -527,12 +596,16 @@ class AsrRuntime:
             return []
 
         # 语音段切分：优先 Silero（use_vad 且模型可用），否则能量法 / Rust 扩展回退。
-        # 流式用更短的收段阈值（256ms）：宁可把一句话切碎一点，也要让字早点出来；
-        # 每段仍走 trim，句级路径的 512ms 默认值不受影响。
+        # 流式用更短的收段阈值（128ms）与更小的合并间隔（100ms）：宁可把一句话
+        # 切碎一点，也要让字早点出来；每段仍走 trim，句级路径的 512ms 不受影响。
         if self.use_vad:
             self._ensure_vad()
         vad_inst = self._vad
-        stream_cfg = replace(self.vad_cfg, end_frames=STREAM_END_FRAMES)
+        stream_cfg = replace(
+            self.vad_cfg,
+            end_frames=STREAM_END_FRAMES,
+            merge_gap_ms=STREAM_MERGE_GAP_MS,
+        )
         if vad_inst is not None:
             segments = vad_inst.segment(buf, stream_cfg)
         else:
@@ -540,6 +613,16 @@ class AsrRuntime:
 
         # 最后一段若 end == len(buf) 表示尚未检测到段后静音，视为未闭合，保留
         closed = segments[:-1] if segments and segments[-1][1] >= buf.size else segments
+
+        # 连续说话没有停顿：VAD 永远不闭合，用户会觉得「不出字」。未闭合尾段
+        # 超过 STREAM_MAX_SEGMENT_MS 就在能量低谷处强制切一刀，先转写前半段。
+        if segments and segments[-1][1] >= buf.size:
+            s, e = segments[-1]
+            max_len = int(SAMPLE_RATE * STREAM_MAX_SEGMENT_MS / 1000)
+            if e - s >= max_len:
+                cut = _low_energy_cut(buf, s, s + max_len)
+                if s < cut < e:
+                    closed = [*closed, (s, cut)]
 
         out: list[dict] = []
         consumed = 0

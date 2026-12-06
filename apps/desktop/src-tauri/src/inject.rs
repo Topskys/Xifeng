@@ -367,6 +367,17 @@ mod win32 {
         unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
     }
 
+    /// 单独发一个键的按下/抬起（带 MAGIC，PTT 钩子忽略）。
+    ///
+    /// 流式注入专用：注入发生在热键仍按住期间，Ctrl/Shift 的按下状态会把
+    /// Unicode 字符变成快捷键组合（Ctrl+W 关标签页、Ctrl+A 全选），
+    /// 目标输入框看起来"没收到字"。注入前先抬起触发键即可解除修饰。
+    pub(super) fn send_key(vk: u16, up: bool) {
+        let flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+        let input = key_input(vk, 0, flags);
+        unsafe { SendInput([input].as_slice(), std::mem::size_of::<INPUT>() as i32) };
+    }
+
     /// ALT 技巧：直接 SetForegroundWindow 会随机失败（G6）。
     ///
     /// 顺序必须是 ALT 按下 → SetForegroundWindow → ALT 抬起。
@@ -838,6 +849,20 @@ pub fn probe_focus_text(_limit: i32) -> Option<FocusText> {
 pub fn self_elevated() -> bool {
     false
 }
+
+/// 抬起触发键（带 MAGIC，钩子忽略）。
+///
+/// 只给流式注入用：热键仍按住时先 `key_up`，否则 Ctrl/Shift 会把注入的
+/// Unicode 字符当成快捷键（Ctrl+W 关标签页），表现为"输入框里没字"。
+/// 不重新按下：钩子只认物理事件，会话状态不受影响；用户真正松手时
+/// 系统照常发 keyup，逻辑状态最终一致。
+#[cfg(windows)]
+pub fn key_up(vk: u16) {
+    win32::send_key(vk, true);
+}
+
+#[cfg(not(windows))]
+pub fn key_up(_vk: u16) {}
 
 /// 把文本打到当前光标处，并告诉调用方实际用了哪种策略。不 panic。
 #[cfg(windows)]

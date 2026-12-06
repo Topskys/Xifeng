@@ -260,9 +260,11 @@ fn main() {
                     });
                 }
                 // 托盘两项：显示主界面 / 退出（D16 P1d，用户决策）
+                eprintln!("[shell] setup：安装托盘…");
                 if let Err(e) = tray::install(app.handle()) {
                     eprintln!("[shell] 托盘安装失败：{e}");
                 }
+                eprintln!("[shell] setup：托盘就绪");
                 // 老自启值迁移（P2-③）：Python 时代指向已退役 sidecar 的
                 // Run 值覆写为壳 exe（保留自启意图；没开自启则无事可做）
                 match autostart::migrate_legacy() {

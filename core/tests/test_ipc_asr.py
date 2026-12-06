@@ -873,21 +873,23 @@ def test_stream_cancel_clears_state(store: Store, fake_asr: dict) -> None:
 def test_stream_uses_faster_eval_and_shorter_end(
     store: Store, fake_asr: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """流式：100ms 评估一次，收段阈值 8 窗；句级默认仍保持 16 窗。"""
+    """流式：50ms 评估一次，收段阈值 4 窗、合并间隔 100ms；句级默认仍 16 窗。"""
     import xifeng.vad as vad_mod
 
     seen: dict[str, int] = {}
 
     def fake_segment(buf, cfg):
         seen["end_frames"] = cfg.end_frames
+        seen["merge_gap_ms"] = cfg.merge_gap_ms
         # 已闭合段（end < buf.size），确保 feed 内就下发
         return [(0, max(1, len(buf) // 2))]
 
     monkeypatch.setattr(vad_mod, "segment", fake_segment)
     rt = AsrRuntime(autostart_warmup=False, use_vad=False)
     assert rt.vad_cfg.end_frames == 16  # 句级路径不受流式调参影响
+    assert rt.vad_cfg.merge_gap_ms == 200
 
-    pcm = _pcm_bytes(0.1)  # 1600 帧 = 新的评估粒度
+    pcm = _pcm_bytes(0.1)  # 1600 帧 = 新的评估粒度（50ms）
     _ready, begin, feed = _run(
         store, rt,
         {"id": 1, "method": "asr_stream_begin", "params": {}},
@@ -895,6 +897,36 @@ def test_stream_uses_faster_eval_and_shorter_end(
     )
     assert begin["ok"] is True
     assert feed["ok"] is True
-    assert seen["end_frames"] == 8
+    assert seen["end_frames"] == 4
+    assert seen["merge_gap_ms"] == 100
     assert len(feed["result"]["segments"]) == 1
+
+
+def test_stream_force_cuts_long_unclosed_speech(
+    store: Store, fake_asr: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连续说话（VAD 一直不闭合）超过上限也要切一刀，否则永远不出字。"""
+    import xifeng.asr_runtime as rt_mod
+    import xifeng.vad as vad_mod
+
+    monkeypatch.setattr(
+        vad_mod,
+        "segment",
+        lambda buf, cfg: ([(0, len(buf))] if len(buf) else []),
+    )
+    rt = AsrRuntime(autostart_warmup=False, use_vad=False)
+    pcm = _pcm_bytes(2.0)  # 32000 帧 > STREAM_MAX_SEGMENT_MS(1200ms=19200 帧)
+    _ready, _begin, feed = _run(
+        store, rt,
+        {"id": 1, "method": "asr_stream_begin", "params": {}},
+        {"id": 2, "method": "asr_stream_feed", "params": {"pcm_b64": _b64(pcm)}},
+    )
+    segs = feed["result"]["segments"]
+    assert len(segs) == 1
+    assert segs[0]["index"] == 0
+    # 切走的部分不少于上限附近，尾段留到下一轮/stream_end
+    assert rt._stream_frames > 0
+    assert rt._stream_frames < 32000
+    assert fake_asr["transcribe"] == 1
+    assert rt_mod.STREAM_MAX_SEGMENT_MS == 1200
 

@@ -81,6 +81,13 @@
   复测：`use_vad=1` 与 `use_vad=0` 文本逐字一致。另：`merge_gap_ms=200` 在
   Silero 下**不可达**（滞回决定的最小段间距 ≥256ms，16 窗后 ≥512ms），
   不作为合并手段。
+- **2026-12-06 补（流式专用）**：流式路径不再复用句级 16 窗，改为
+  `STREAM_END_FRAMES=4`（≈128ms）+ `STREAM_MERGE_GAP_MS=100ms`，评估粒度
+  `STREAM_EVAL_EVERY_FRAMES` 250ms→50ms（与壳 `FEED_INTERVAL_MS=50ms` 对齐），
+  并新增 `STREAM_MAX_SEGMENT_MS=1200ms` 的「连续说话强制切分」：VAD 只在停顿
+  处闭合，一口气说下去原本要等到松手才出字（用户反馈"不是实时的"）。切点取
+  `target±200ms` 内能量最低的 20ms 帧，避免劈开音节。句级路径（16 窗/512ms）
+  与 golden 用例不受影响。
 
 ## 4. 按需开麦的代价（2026-10-30，0.22）
 

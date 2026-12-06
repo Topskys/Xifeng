@@ -1185,3 +1185,50 @@ demo 一致（`temp/official_test/local_diagnosis.json`）：
    **不报错不代表读对了**，这才是最坑的地方。
 3. 语言码要写对：韩语是 `ko`（不是 `ya`），粤语是 `yue`。写错不会报错，
    只会静默走错语种（与 G22 同类的"看起来跑通了"陷阱）。
+
+## G46 流式注入时热键仍按住：Ctrl/Shift 会把注入字符变成快捷键
+
+现象（2026-12-06）：开启流式（`streaming_enabled`）后按住热键说话，
+Python 侧日志有 `stream_segment 完成 index=0 chars=…`，输入框却没收到预期的字。
+
+真根因：流式分段在**按住热键期间**就注入，`SendInput(KEYEVENTF_UNICODE)`
+只发字符码元，目标应用按当前修饰键状态解释它——Ctrl 按住时开头的 ASCII
+字母会变成 `Ctrl+W`（关标签页）、`Ctrl+A`（全选）等快捷键被吞掉；CJK 字符
+一般不受影响，所以症状随目标应用/文本而变（丢首字符，甚至整段像没注入）。
+
+修法：注入前先 `inject::key_up(触发键)`。事件带 `EXTRA_INFO_MAGIC`，PTT
+钩子会忽略，不会误判成松手；**不重新按下**——钩子只认物理事件，会话状态
+不受影响，用户真正松手时系统照常发 keyup，逻辑状态自然一致。60s 截断的
+收尾注入（`asr_stream_end`）同样要先抬键。
+
+排错口径：壳侧 `[stream] 段 index=… chars=… ms=…`、`[stream] 注入
+index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日志，能区分
+「没切出片段 / 后处理丢弃 / 注入失败（FocusLost、ElevatedTarget、Failed）」。
+日志只记长度、耗时与 outcome，禁止落识别文本。
+
+## G47 流式"不是实时的"：VAD 只在停顿处闭合 + 尾段静音幻觉
+
+现象（2026-12-06，用户反馈）：开了流式，但按住说完一句才看到字，中间长时间
+没有输出，感觉和"松手再识别"没区别。
+
+两个独立原因：
+
+1. **VAD 只在停顿处闭合段**。流式复用了句级 `end_frames=16`（≈512ms），
+   正常说话句中的停顿只有 100–300ms，永远达不到闭合条件；一口气连续说话
+   （无停顿）更是只在松手时由 `asr_stream_end` 出一整段。于是"流式"退化成
+   "松手才出字"。
+2. **评估粒度太粗**。`STREAM_EVAL_EVERY_FRAMES` 250ms + 壳
+   `FEED_INTERVAL_MS` 100ms，闭合段平均要晚 200–350ms 才被发现。
+
+修法（流式专用常量，句级路径不动）：
+- `STREAM_END_FRAMES=4`（≈128ms）、`STREAM_MERGE_GAP_MS=100ms`
+- `STREAM_EVAL_EVERY_FRAMES=800`（50ms），壳 `FEED_INTERVAL_MS=50ms`
+- `STREAM_MAX_SEGMENT_MS=1200ms`：未闭合尾段超过它就强制切分，切点取
+  `target±200ms` 内能量最低的 20ms 帧（字间气口），避免劈开音节
+
+副作用与对策：切得更碎 → 每段独立解码、上下文变短（同音字更容易错），
+但 `final_punct=strip` 下各段尾标点会被剥掉，拼接后仍是连续文本。
+另一个副作用是 `asr_stream_end` 会把**纯静音的尾段**也送去 ASR，解码出
+「没。」这类幻觉——现在尾段先过能量判据（`_stream_tail_has_speech`：
+峰值低于 `TrimConfig.abs_floor`，或高能帧不足 120ms 就丢弃），不用 Silero
+判（它 100–250ms 的起音延迟会把"最后一个字"整段判成静音）。

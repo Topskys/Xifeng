@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,8 @@ from . import paths
 CONFIG_NAME = "config.json"
 #: 坏文件备份后缀（同名覆盖会丢现场，故用带序号的）
 BAD_SUFFIX = ".bad"
+#: 原子写的临时文件重试上限（同目录并发写同一配置时的名字冲突）
+_TMP_TRIES = 100
 
 #: 配置文件的 schema 版本（未来加字段时用于迁移）
 #: v2：模型列表与当前选择合并进 `models` 块，去掉顶层 model_dir / llm_model_dir
@@ -73,6 +74,28 @@ def _backup_bad(path: Path) -> str:
         return ""
 
 
+def _open_tmp(path: Path) -> tuple[int, Path] | None:
+    """在同目录建一个独占临时文件；建不出来立刻返回 None。
+
+    为什么不用 `tempfile.mkstemp`：Windows 上它对 `PermissionError` 的处理是
+    「目录是目录且 `os.access(dir, W_OK)` 为真就换名重试」。Low 完整性进程写
+    Medium 目录（G25）时 access 会误报可写，于是它**无限重试**——用户看到的
+    不是「配置保存失败」，而是整个程序卡死在打开配置那一步。这里改成有界重试，
+    并且任何 OSError（含权限不足）都直接失败。
+    """
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    for i in range(_TMP_TRIES):
+        cand = path.with_name(f"{path.name}.{os.getpid()}.{i}.tmp")
+        try:
+            fd = os.open(cand, flags, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        return fd, cand
+    return None
+
+
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> bool:
     """原子写：先写同目录临时文件，再 `os.replace` 覆盖。
 
@@ -80,15 +103,13 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> bool:
     替换是同一文件系统内的原子操作。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = None
-    tmp: Path | None = None
+    opened = _open_tmp(path)
+    if opened is None:
+        return False
+    fd, tmp = opened
     try:
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
-        )
-        tmp = Path(tmp_name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = None  # 已交给 fdopen 管理
+            fd = -1  # 已交给 fdopen 管理
             json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=True)
             fh.write("\n")
             fh.flush()
@@ -99,7 +120,7 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> bool:
     except (OSError, TypeError, ValueError):
         return False
     finally:
-        if fd is not None:
+        if fd >= 0:
             try:
                 os.close(fd)
             except OSError:

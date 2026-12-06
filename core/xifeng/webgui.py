@@ -292,17 +292,22 @@ def _discover(store: Store) -> dict:
         key = "llm" if str(m.get("kind") or "").lower() == "llm" else "asr"
         m["current"] = bool(cur_keys[key]) and os.path.normcase(m["path"]) == cur_keys[key]
 
-    # 写回 config.json（原子）：列表刷新 + 当前选择持久化
-    models["current"] = {
-        "asr": str(Path(asr_cur).resolve()),
-        "llm": str(Path(llm_cur).resolve()) if llm_cur else "",
+    # 写回 config.json（原子）：列表刷新 + 当前选择持久化。
+    # **只在真的变了才写**：bootstrap 每次都走这里，无脑重写会让每次打开界面
+    # 都落盘（杀软/慢盘上能把设置读取拖到几秒），也让「读」路径产生写副作用。
+    new_block = {
+        "current": {
+            "asr": str(Path(asr_cur).resolve()),
+            "llm": str(Path(llm_cur).resolve()) if llm_cur else "",
+        },
+        "list": lst,
     }
-    models["list"] = lst
-    try:
-        config.save_models(models)
-    except Exception:  # noqa: BLE001 - 写失败不影响本次返回
-        pass
-    return {"current": dict(models["current"]), "list": lst}
+    if models != new_block:
+        try:
+            config.save_models(new_block)
+        except Exception:  # noqa: BLE001 - 写失败不影响本次返回
+            pass
+    return {"current": dict(new_block["current"]), "list": lst}
 
 
 # ---------------------------------------------------------------- API

@@ -809,6 +809,14 @@ fn show_overlay(app: &AppHandle, theme: &str) -> bool {
         eprintln!("[overlay] ⚠ show 失败：{e}");
         return false;
     }
+    // show() 返回 Ok 不等于真的显示出来了（G49 取证正是栽在这里：窗口对象、
+    // 坐标、置顶位全都健康，用户却看不见）。读回一次，不一致就留痕——
+    // 这是唯一能在故障当口区分「显示失败」与「显示成功但被遮挡」的手段。
+    match w.is_visible() {
+        Ok(true) => {}
+        Ok(false) => eprintln!("[overlay] ⚠ show 返回成功但 is_visible=false"),
+        Err(e) => eprintln!("[overlay] ⚠ is_visible 查询失败：{e}"),
+    }
     true
 }
 

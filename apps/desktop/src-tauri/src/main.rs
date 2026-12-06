@@ -152,13 +152,13 @@ async fn voice_test(mode: String) -> Result<(), String> {
     Err("voice_test 仅在 debug 或 e2e 构建可用（正式安装器不带此命令）".into())
 }
 
-/// 录音浮窗：屏幕底部居中的小胶囊（304×36 逻辑像素），前端按
-/// `?window=overlay` 渲染精简页（音量条），录音会话中由编排器 show/hide。
-/// 窗口 MUST 只比胶囊（300×32）大 2px 余量——旧 360×60 四周留白一圈，
-/// 用户明确要求「保留胶囊区域即可」；shadow(false) 去掉系统边框/阴影。
-fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    // 位置：主显示器底部居中（Win10/11 任务栏上方）
-    let (x, y) = match app.primary_monitor().ok().flatten() {
+/// 浮窗位置：主显示器底部居中（Win10/11 任务栏上方）。
+///
+/// MUST 每次显示前重算（见 `voice::show_overlay`）：只在启动时算一次的话，
+/// 拔掉外接屏、改分辨率或调 DPI 缩放后，窗口坐标就落到新桌面之外——
+/// `show()` 返回成功、麦克风照常开，用户却完全看不到浮窗（G49）。
+pub(crate) fn overlay_position(app: &tauri::AppHandle) -> (f64, f64) {
+    match app.primary_monitor().ok().flatten() {
         Some(m) => {
             let scale = m.scale_factor();
             let w = m.size().width as f64 / scale;
@@ -166,7 +166,15 @@ fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
             ((w - 304.0) / 2.0, h - 130.0)
         }
         None => (200.0, 600.0),
-    };
+    }
+}
+
+/// 录音浮窗：屏幕底部居中的小胶囊（304×36 逻辑像素），前端按
+/// `?window=overlay` 渲染精简页（音量条），录音会话中由编排器 show/hide。
+/// 窗口 MUST 只比胶囊（300×32）大 2px 余量——旧 360×60 四周留白一圈，
+/// 用户明确要求「保留胶囊区域即可」；shadow(false) 去掉系统边框/阴影。
+pub(crate) fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    let (x, y) = overlay_position(app);
 
     WebviewWindowBuilder::new(
         app,

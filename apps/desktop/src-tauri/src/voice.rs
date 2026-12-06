@@ -717,12 +717,9 @@ fn wait_for_press(
                 if combo || !hook.pressed(&vks) {
                     return (false, combo); // 组合键 / 观察窗内就松手：不弹
                 }
-                if let Some(w) = app.get_webview_window("overlay") {
-                    let _ = app.emit("voice://theme", theme.as_str());
-                    let _ = w.show();
-                    return (true, false);
-                }
-                (false, false) // 窗口还没建好：交给 run() 兜底
+                // 弹窗线程在 spawn 出来的线程里：窗口丢失时 show_overlay
+                // 会把重建投递回主线程，本次不弹、下次按键自愈。
+                return (show_overlay(&app, &theme), false);
             })
         };
 
@@ -764,9 +761,62 @@ fn wait_for_press(
         }
         // 弹窗线程可能已经弹了（组合键是它之后才被主线程发现的）：收回去
         if popup_shown {
-            if let Some(w) = app.get_webview_window("overlay") {
-                let _ = w.hide();
+            hide_overlay(app);
+        }
+    }
+}
+
+/// 显示录音浮窗：每次重算位置、失败必须打日志、窗口丢失则自愈重建（G49）。
+///
+/// 为什么不能是 `let _ = w.show()`：原实现把错误全吞了，症状正是
+/// 「按住热键没有浮窗，但麦克风照常开、字照常上屏」——跑久了出现，
+/// 日志里一行线索都没有，无法区分「窗口句柄没了」「show 失败」和
+/// 「坐标落到新桌面之外」。
+///
+/// 位置 MUST 每次重算：`build_overlay` 只在启动时算一次坐标，拔掉外接屏、
+/// 改分辨率或调 DPI 缩放后窗口就落到新桌面之外——`show()` 返回成功，
+/// 用户却什么都看不见。
+fn show_overlay(app: &AppHandle, theme: &str) -> bool {
+    let (x, y) = crate::overlay_position(app);
+    let Some(w) = app.get_webview_window("overlay") else {
+        eprintln!("[overlay] ⚠ 浮窗句柄已丢失，投递主线程重建（本次会话不弹）");
+        let app2 = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || {
+            // 可能已被另一次会话的投递建好：同 label 再 build 会失败，先查
+            if app2.get_webview_window("overlay").is_some() {
+                return;
             }
+            match crate::build_overlay(&app2) {
+                Ok(()) => eprintln!("[overlay] 已重建，下次按键恢复弹窗"),
+                Err(e) => eprintln!("[overlay] ⚠ 重建失败：{e}"),
+            }
+        }) {
+            eprintln!("[overlay] ⚠ 重建任务投递失败：{e}");
+        }
+        return false;
+    };
+    if let Err(e) = w.set_position(tauri::LogicalPosition::new(x, y)) {
+        eprintln!("[overlay] ⚠ 重新定位失败：{e}");
+    }
+    // 每次重新置顶：跑久了会被其它 always_on_top 窗口压在下面，症状同样是
+    // 「按了没弹窗但字照样上屏」。MUST NOT set_focus——浮窗 focusable(false)
+    // 是刻意的，抢焦点会让注入前的焦点校验恒失败（见 main.rs WS_EX_NOACTIVATE）。
+    if let Err(e) = w.set_always_on_top(true) {
+        eprintln!("[overlay] ⚠ 置顶失败：{e}");
+    }
+    let _ = app.emit("voice://theme", theme);
+    if let Err(e) = w.show() {
+        eprintln!("[overlay] ⚠ show 失败：{e}");
+        return false;
+    }
+    true
+}
+
+/// 收起浮窗：失败同样留痕（与 `show_overlay` 同一诊断口径）。
+fn hide_overlay(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("overlay") {
+        if let Err(e) = w.hide() {
+            eprintln!("[overlay] ⚠ hide 失败：{e}");
         }
     }
 }
@@ -997,10 +1047,7 @@ pub fn run(
         // 兜底弹窗：正常路径在观察窗通过那一刻已经由弹窗线程 show 过（G42），
         // 这里覆盖"窗口当时还没建好"的极早期情况；重复 show 无副作用。
         // 浮窗不抢焦点（WS_EX_NOACTIVATE，见 main.rs），不污染稍后的焦点快照。
-        if let Some(w) = app.get_webview_window("overlay") {
-            let _ = app.emit("voice://theme", theme.as_str());
-            let _ = w.show();
-        }
+        show_overlay(&app, &theme);
         // 流式模式用 asr_stream_begin，非流式用 asr_begin
         let begin_method = if streaming_enabled {
             "asr_stream_begin"
@@ -1009,9 +1056,7 @@ pub fn run(
         };
         if let Err(e) = bridge.call(begin_method, serde_json::json!({})) {
             eprintln!("[voice] {begin_method} 失败：{e}");
-            if let Some(w) = app.get_webview_window("overlay") {
-                let _ = w.hide();
-            }
+            hide_overlay(&app);
             mic.disarm();
             if !resident {
                 mic.stop_stream(); // 按需：立刻释放；常驻：保留流，下次按键照旧零延迟
@@ -1035,9 +1080,7 @@ pub fn run(
         if !mic.running() {
             if let Err(e) = mic.start() {
                 eprintln!("[voice] {e}");
-                if let Some(w) = app.get_webview_window("overlay") {
-                    let _ = w.hide();
-                }
+                hide_overlay(&app);
                 mic.disarm(); // 作废本次：关写入闸门，别让残留标志跨到下一次
                 let cancel_method = if streaming_enabled {
                     "asr_stream_cancel"
@@ -1116,9 +1159,7 @@ pub fn run(
             eprintln!("[voice] ⚠ 采集异常：环形缓冲丢弃 {dropped} 样本，音频流错误 {stream_errs} 次");
         }
         // 浮窗收起（取消/组合/误触/正常结束统一走这里）
-        if let Some(w) = app.get_webview_window("overlay") {
-            let _ = w.hide();
-        }
+        hide_overlay(&app);
 
         // 误触保护（取消优先：取消与误触互斥，Python 侧同一约定）
         stats.too_short = !stats.cancelled && stats.hold_ms < MIN_HOLD_MS as u128;

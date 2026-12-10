@@ -122,6 +122,14 @@ impl HookShared {
         })
     }
 
+    /// 会话开始清空按键快照：上一次会话残留的 keyup 丢失/合成键会让
+    /// `down_except` 看到"别的键还按着"，把正常会话当组合键作废。
+    fn clear(&self) {
+        self.down.lock().unwrap().clear();
+        self.new_presses.lock().unwrap().clear();
+        self.state.store(0, Ordering::SeqCst);
+    }
+
     fn pressed(&self, vks: &[u32]) -> bool {
         let down = self.down.lock().unwrap();
         vks.iter().any(|vk| down.contains(vk))
@@ -221,7 +229,7 @@ impl Hook {
 
     /// 会话开始时清零状态机（组合键标志不能跨会话残留）。
     pub fn reset_state(&self) {
-        self.shared.state.store(0, Ordering::SeqCst);
+        self.shared.clear();
     }
 
     #[allow(dead_code)]

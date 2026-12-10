@@ -25,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, autostart, config, correction, paths
+from . import __version__, autostart, config, correction, model_dl, paths
 from . import settings as user_settings
 from .store import Store
 
@@ -593,39 +593,24 @@ class Api:
 
     def models_download_start(self, body: dict) -> dict:
         """启动后台下载，返回 {job_id, status: "queued"}。"""
-        import subprocess
-        import sys
-        
         mirror = str(body.get("mirror") or "hf-mirror").strip()
         target_dir = body.get("dir")
-        
-        # 验证镜像源
-        valid_mirrors = ("modelscope", "hf-mirror", "github", "local")
-        if mirror not in valid_mirrors:
-            return {"error": f"无效镜像源：{mirror}，可选：{', '.join(valid_mirrors)}"}
-        
-        # 确定目标目录（paths.models_dir() 已含 sensevoice-small-int8）
-        if target_dir:
-            dest = Path(target_dir).resolve()
-        else:
-            dest = paths.models_dir()
-        
+
+        # 实现层在包内（xifeng/model_dl.py）：不依赖仓库根的散装脚本。
+        # 原先用 Path(__file__).parents[1]/"fetch_model.py" 定位并 importlib 加载，
+        # 而 PyInstaller 只收包内模块——安装版点下载必然「下载脚本不存在」（G50）。
+        if model_dl.resolve_mirror(mirror) is None:
+            return {
+                "error": f"无效镜像源：{mirror}（可用：{', '.join(model_dl.available_mirrors())}）"
+            }
+
+        # 目标目录：paths.models_dir() 已含 sensevoice-small-int8
+        dest = Path(target_dir).resolve() if target_dir else paths.models_dir()
+
         try:
             dest.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 权限/只读盘要显式回错，不静默
             return {"error": f"无法创建目录 {dest}：{exc}"}
-        
-        # 调用 fetch_model.py（脚本在 core/，webgui.py 在 core/xifeng/）
-        script = Path(__file__).resolve().parents[1] / "fetch_model.py"
-        if not script.exists():
-            return {"error": f"下载脚本不存在：{script}"}
-        
-        mirror_map = {
-            "modelscope": "modelscope",
-            "hf-mirror": "hf-mirror",
-            "github": "hf",
-            "local": "hf-mirror",
-        }
 
         job_id = str(uuid.uuid4())
         with _download_lock:
@@ -641,7 +626,7 @@ class Api:
 
         t = threading.Thread(
             target=_download_worker,
-            args=(job_id, mirror_map[mirror], str(dest), str(script), sys.executable),
+            args=(job_id, mirror, str(dest)),
             daemon=True,
             name=f"model-download-{job_id[:8]}",
         )
@@ -701,18 +686,14 @@ class Api:
         return {"ok": True}
 
 
-def _download_worker(job_id: str, mirror: str, dest: str, script: str, python_exe: str) -> None:
-    """后台线程：运行 fetch_model.py 下载，定期更新进度，支持取消。"""
-    import importlib.util
-    import subprocess
+def _download_worker(job_id: str, mirror: str, dest: str) -> None:
+    """后台线程：调用 model_dl 下载，更新进度，支持取消。
 
-    # 动态加载 fetch_model（core/ 不是包，不能相对导入）
-    spec = importlib.util.spec_from_file_location("fetch_model", script)
-    fm = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fm)
-    MIRRORS = fm.MIRRORS
-    FILES = fm.FILES
-    remote_size = fm.remote_size
+    实现细节（curl 调用、断点续传、大小校验、取消）全在 `xifeng/model_dl.py`，
+    这里只做**任务状态机**：把回调翻成 `_download_jobs` 里的 status/progress，
+    并把异常映射成 failed。原先这 110 行自己拼 curl 命令、自己算增量进度，
+    既没法在冻结态加载（依赖仓库根脚本），也没法单测。
+    """
 
     def _set(status: str, progress: int = -1, message: str = "", error: str = "", result: dict | None = None):
         with _download_lock:
@@ -734,85 +715,25 @@ def _download_worker(job_id: str, mirror: str, dest: str, script: str, python_ex
             job = _download_jobs.get(job_id)
         return job is not None and job["cancel"].is_set()
 
-    _set("running", 0, "准备下载...")
+    def _progress(pct: int | None, msg: str) -> None:
+        # pct=None 表示总大小未知：进度条走不定态，不假装是 0%
+        _set("running", pct if pct is not None else -1, msg)
 
+    _set("running", 0, "准备下载…")
     try:
-        total = 0
-        for name in FILES:
-            total += remote_size(f"{mirror}/{name}")
-        if total == 0:
-            total = None
-
-        downloaded = 0
-        proc = None
-
-        for name in FILES:
-            if _cancelled():
-                _set("cancelled", message="已取消")
-                return
-            url = f"{mirror}/{name}"
-            dest_file = Path(dest) / name
-            have = dest_file.stat().st_size if dest_file.exists() else 0
-            expect = remote_size(url)
-
-            cmd = [
-                "curl", "-L", "--fail", "-sS",
-                "--retry", "10", "--retry-delay", "2", "--retry-all-errors",
-                "--speed-limit", "2048", "--speed-time", "30",
-                "-o", str(dest_file),
-            ]
-            if have:
-                cmd += ["-C", "-"]
-            cmd.append(url)
-
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            with _download_lock:
-                job = _download_jobs.get(job_id)
-                if job:
-                    job["proc"] = proc
-
-            last_size = have
-            while True:
-                if _cancelled():
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                    _set("cancelled", message="已取消")
-                    return
-                rc = proc.poll()
-                if rc is not None:
-                    break
-                cur = dest_file.stat().st_size if dest_file.exists() else 0
-                downloaded += cur - last_size
-                last_size = cur
-                if total:
-                    _set("running", min(100, int(downloaded / total * 100)), f"下载 {name}...")
-                else:
-                    _set("running", -1, f"下载 {name}（{cur} 字节）...")
-                time.sleep(1)
-
-            if rc != 0:
-                _set("failed", error=f"curl 失败（exit {rc}）：{name}")
-                return
-
-            final_size = dest_file.stat().st_size
-            downloaded += final_size - have
-            if expect and final_size != expect:
-                _set("failed", error=f"大小不符：{final_size} != {expect}（{name}）")
-                return
-
-        model_file = Path(dest) / "model.int8.onnx"
-        tokens_file = Path(dest) / "tokens.txt"
-        if not model_file.exists() or not tokens_file.exists():
-            _set("failed", error="下载完成但缺少必要文件")
-            return
-
-        size = model_file.stat().st_size + tokens_file.stat().st_size
-        _set("completed", 100, "下载完成", result={"ok": True, "path": str(dest), "size": size})
-    except Exception as exc:  # noqa: BLE001
+        res = model_dl.fetch_model(
+            mirror,
+            Path(dest),
+            should_cancel=_cancelled,
+            on_progress=_progress,
+        )
+        _set("completed", 100, "下载完成", result={"ok": True, **res})
+    except model_dl.DownloadCancelled:
+        _set("cancelled", message="已取消")
+    except model_dl.DownloadError as exc:
         _set("failed", error=str(exc)[:200])
+    except Exception as exc:  # noqa: BLE001 - 线程内异常必须落进任务状态，不能吞掉
+        _set("failed", error=f"{type(exc).__name__}: {exc}"[:200])
     finally:
         with _download_lock:
             job = _download_jobs.get(job_id)

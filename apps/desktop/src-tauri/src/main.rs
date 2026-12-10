@@ -1,40 +1,88 @@
-//! Xifeng 桌面壳：Tauri 窗口 + 热键/采集/注入（D16）+ Python 模型运行时。
+//! Xifeng 桌面壳：Tauri 窗口 + 热键/采集/注入 + 嵌入式 Python 核心（单进程）。
 //!
-//! 职责边界（D16 迁移后）：
+//! 职责边界（单进程架构）：
 //! - 壳（Rust）：热键钩子、cpal 采集、ime-post 后处理、SendInput 注入、
-//!   窗口与托盘（P1d）；语音编排见 `voice.rs`；
-//! - Python 核：ASR/纠错推理，经 IPC（`py_call` / `asr_begin|feed|end|cancel`），
-//!   方法表见 `docs/03-core-concepts/ipc-contract.md`。
+//!   窗口与托盘；语音编排见 `voice.rs`；
+//! - Python 核：ASR/纠错推理，经 PyO3 同进程 FFI 调用（`python_engine.rs`）。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
 mod hotkey;
 mod inject;
-mod py;
+mod python_engine;
 mod tray;
+mod ui;
 mod voice;
+mod commands;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use serde_json::{Map, Value};
-use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 
-use py::PythonBridge;
+use python_engine::{py_to_json, PythonEngine};
+use tauri::{Manager, State};
 
-/// 设置热更（P2-①）：前端保存设置后调用，重新从核心读 settings。
+/// 让打包后的嵌入式解释器找到自己那一套 CPython 3.11。
+///
+/// 开发时 `XIFENG_CORE_DIR` 指向 uv 项目，外部已设好 `PYTHONHOME`，这里直接跳过。
+/// 安装版把完整运行时放在 `core/py/`（python311.dll + Lib + DLLs + site-packages）：
+/// 必须**在第一次 `Python::with_gil` 之前**设好 PYTHONHOME/PYTHONPATH 与 DLL 搜索目录，
+/// 否则 pyo3 会挑到系统里的其它版本（实测：系统 3.13 + cp311 的 numpy → import 失败）。
+fn prepare_embedded_python(core_dir: &std::path::Path) {
+    let py = core_dir.join("py");
+    if !py.join("python311.dll").is_file() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
+        use windows::core::PCWSTR;
+        let wide: Vec<u16> = py.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = SetDllDirectoryW(PCWSTR(wide.as_ptr()));
+        }
+    }
+    // Tauri 的 resource_dir 可能带 `\\?\` 前缀，CPython 不认，会退回系统 3.13
+    // 于是出现 "SRE module mismatch" / numpy cp311 对不上。必须剥掉。
+    let plain = py.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    if std::env::var_os("PYTHONHOME").is_none() {
+        std::env::set_var("PYTHONHOME", &plain);
+    }
+    let site = std::path::PathBuf::from(&plain).join("site-packages");
+    let mut paths = vec![py.clone(), site];
+    if let Some(old) = std::env::var_os("PYTHONPATH") {
+        paths.push(std::path::PathBuf::from(old));
+    }
+    let joined = std::env::join_paths(paths)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::env::set_var("PYTHONPATH", &joined);
+    // pyo3 的 auto-initialize 在 Windows 上靠 PATH 找解释器：不把它放最前面，
+    // 会挑到系统 3.13，和随包的 3.11 标准库冲突（SRE module mismatch）。
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![std::path::PathBuf::from(&plain)];
+    paths.push(std::path::PathBuf::from(old_path));
+    if let Ok(p) = std::env::join_paths(paths) {
+        std::env::set_var("PATH", p);
+    }
+    eprintln!("[shell] 嵌入 Python 运行时：{}", plain);
+}
+
+/// 设置热更：前端保存设置后调用，重新从核心读 settings。
 /// 改动在**下一次语音会话开始**生效（会话中段换配置没有意义）；
 /// 唯一的例外是主题：这里立即广播 `voice://theme`，浮窗随主界面同拍切换。
 #[tauri::command]
 async fn voice_reload_settings(
-    bridge: State<'_, Arc<PythonBridge>>,
-    cfg: State<'_, Arc<Mutex<voice::VoiceSettings>>>,
+    engine: State<'_, std::sync::Arc<PythonEngine>>,
+    cfg: State<'_, std::sync::Arc<std::sync::Mutex<voice::VoiceSettings>>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let bridge = Arc::clone(bridge.inner());
-    let cfg = Arc::clone(cfg.inner());
+    let engine = std::sync::Arc::clone(engine.inner());
+    let cfg = std::sync::Arc::clone(cfg.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let settings = voice::VoiceSettings::load(&bridge);
+        let settings = voice::VoiceSettings::load(&engine);
         use tauri::Emitter;
         let _ = app.emit("voice://theme", settings.theme.as_str());
         *cfg.lock().unwrap() = settings;
@@ -45,31 +93,35 @@ async fn voice_reload_settings(
     Ok(())
 }
 
-/// 前端唯一入口：把一次方法调用透传给 Python 核。
-///
-/// 阻塞在 `spawn_blocking` 里等 Python 应答，避免卡住 Tauri 的 async 运行时
-/// （一条慢请求不该冻住窗口）。错误直接以字符串回给前端做横幅。
+/// 前端唯一入口：把一次方法调用透传给 Python 核（用于设置/历史/模型等管理接口）。
 #[tauri::command]
 async fn py_call(
-    bridge: State<'_, Arc<PythonBridge>>,
+    _engine: State<'_, std::sync::Arc<PythonEngine>>,
     method: String,
-    params: Option<Value>,
-) -> Result<Value, String> {
-    let bridge = Arc::clone(bridge.inner());
-    // 契约里 params 恒为对象；前端不传时补 `{}`，省得 Python 侧再判 null。
-    let params = params
-        .filter(|v| !v.is_null())
-        .unwrap_or_else(|| Value::Object(Map::new()));
+    params: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    use pyo3::prelude::*;
+    use pyo3::types::PyDict;
 
-    tauri::async_runtime::spawn_blocking(move || bridge.call(&method, params))
-        .await
-        .map_err(|e| format!("py_call 任务异常中止：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        Python::with_gil(|py| -> PyResult<serde_json::Value> {
+            let pipeline = py.import("xifeng.pipeline")?;
+            let kwargs = PyDict::new(py);
+            if let Some(serde_json::Value::Object(obj)) = params.as_ref() {
+                for (k, v) in obj {
+                    kwargs.set_item(k, python_engine::json_to_py(py, v)?)?;
+                }
+            }
+            let result = pipeline.call_method(&method, (), Some(&kwargs))?;
+            py_to_json(py, &result)
+        })
+        .map_err(|e| format!("Python 调用失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("py_call 异常：{e}"))?
 }
 
 /// 无边框窗口的拖动：由前端标题栏 mousedown 触发。
-///
-/// 为什么不用 `data-tauri-drag-region`：它靠 Tauri 注入的脚本钩子，而本项目
-/// 走自定义协议 + capabilities，实测在非按钮的空白处不总生效。显式命令可控。
 #[tauri::command]
 fn start_dragging(window: tauri::Window) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
@@ -153,10 +205,6 @@ async fn voice_test(mode: String) -> Result<(), String> {
 }
 
 /// 浮窗位置：主显示器底部居中（Win10/11 任务栏上方）。
-///
-/// MUST 每次显示前重算（见 `voice::show_overlay`）：只在启动时算一次的话，
-/// 拔掉外接屏、改分辨率或调 DPI 缩放后，窗口坐标就落到新桌面之外——
-/// `show()` 返回成功、麦克风照常开，用户却完全看不到浮窗（G49）。
 pub(crate) fn overlay_position(app: &tauri::AppHandle) -> (f64, f64) {
     match app.primary_monitor().ok().flatten() {
         Some(m) => {
@@ -171,15 +219,13 @@ pub(crate) fn overlay_position(app: &tauri::AppHandle) -> (f64, f64) {
 
 /// 录音浮窗：屏幕底部居中的小胶囊（304×36 逻辑像素），前端按
 /// `?window=overlay` 渲染精简页（音量条），录音会话中由编排器 show/hide。
-/// 窗口 MUST 只比胶囊（300×32）大 2px 余量——旧 360×60 四周留白一圈，
-/// 用户明确要求「保留胶囊区域即可」；shadow(false) 去掉系统边框/阴影。
 pub(crate) fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     let (x, y) = overlay_position(app);
 
-    WebviewWindowBuilder::new(
+    tauri::WebviewWindowBuilder::new(
         app,
         "overlay",
-        WebviewUrl::App("index.html?window=overlay".into()),
+        tauri::WebviewUrl::App("index.html?window=overlay".into()),
     )
     .title("Xifeng 录音")
     .decorations(false)
@@ -200,11 +246,55 @@ pub(crate) fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// core 包（含 `xifeng/pipeline.py`）的位置：环境变量优先，其次随包资源，
+/// 最后才是开发期的 exe 同级 `core/`。新配置只用 `XIFENG_*`。
+fn resolve_core_dir(resource: &std::path::Path) -> String {
+    if let Some(dir) = std::env::var_os("XIFENG_CORE_DIR") {
+        return std::path::PathBuf::from(dir).to_string_lossy().to_string();
+    }
+    let packaged = resource.join("core");
+    if packaged.join("xifeng").join("pipeline.py").is_file() {
+        return packaged.to_string_lossy().to_string();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let dev = parent.join("core");
+            if dev.join("xifeng").join("pipeline.py").is_file() {
+                return dev.to_string_lossy().to_string();
+            }
+        }
+    }
+    packaged.to_string_lossy().to_string()
+}
+
+/// 模型统一根（D15）：`%LOCALAPPDATA%\Xifeng\models`，可用
+/// `XIFENG_MODELS_DIR` 覆盖；安装器扁平结构退回 `resource_dir/models`。
+/// 注意这里只读模型，不往里写用户数据。
+fn resolve_model_dir(resource: &std::path::Path) -> String {
+    if let Some(dir) = std::env::var_os("XIFENG_MODELS_DIR") {
+        return std::path::PathBuf::from(dir).to_string_lossy().to_string();
+    }
+    // pipeline.initialize 会在根下探测 sensevoice/ 子目录与 silero/vad、qwen/llm，
+    // 这里的候选顺序与它一致（统一根优先，打包资源兜底）。
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(local).join("Xifeng").join("models"));
+    }
+    candidates.push(resource.join("models"));
+    candidates.push(resource.join("core").join("models"));
+    if let Some(parent) = resource.parent() {
+        candidates.push(parent.join("resources").join("models"));
+    }
+    for dir in candidates {
+        if dir.is_dir() {
+            return dir.to_string_lossy().to_string();
+        }
+    }
+    resource.join("models").to_string_lossy().to_string()
+}
+
 fn main() {
     // WebView2 数据目录 = exe 同级 EBWebView（便携：数据跟程序走）。
-    // MUST 显式设置：默认目录（%LOCALAPPDATA%\com.xifeng.app）在本机被
-    // 系统 webview 实例抢锁，创建报 0x800700AA（资源占用）；实测
-    // AppData\Local 全部路径均失败、exe 同级成功（实验 A-D，2026-11-14）。
     let ud = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("EBWebView")))
@@ -214,17 +304,19 @@ fn main() {
     }
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &ud);
 
-    let bridge = Arc::new(PythonBridge::new());
-    let hook = hotkey::Hook::start();
+    let engine = std::sync::Arc::new(PythonEngine::new());
+    let hook = hotkey::install();
 
     let app = tauri::Builder::default()
-        .manage(Arc::clone(&bridge))
+        .manage(Arc::clone(&engine))
         .manage(Arc::clone(&hook))
         .invoke_handler(tauri::generate_handler![
             py_call,
             voice_test,
             voice_reload_settings,
             autostart::autostart_cmd,
+            commands::on_utterance,
+            commands::get_engine_status,
             start_dragging,
             minimize,
             toggle_maximize,
@@ -241,14 +333,21 @@ fn main() {
             }
         })
         .setup({
-            let bridge = Arc::clone(&bridge);
-            let hook = Arc::clone(&hook);
+            let engine = std::sync::Arc::clone(&engine);
+            let hook = std::sync::Arc::clone(&hook);
             move |app| {
-                // 同步等 ready：前端第一步就是 bootstrap，核没起来它也没法干活。
-                // 失败不 panic——窗口照样开，前端会从 py_call 的错误里看到原因。
-                if let Err(e) = bridge.start(app.handle().clone()) {
-                    eprintln!("[shell] Python 核启动失败：{e}");
+                // core 包路径 + 模型统一根（D15）。模型只加载，不往仓库写。
+                let resource = app.path().resource_dir()?;
+                let core_dir = resolve_core_dir(&resource);
+                let model_dir = resolve_model_dir(&resource);
+                prepare_embedded_python(std::path::Path::new(&core_dir));
+
+                // 初始化嵌入式解释器（首次加载 SenseVoice / Silero / Qwen 并 warmup）。
+                // 模型缺失时只降级报错，不阻断 UI / 托盘 / 设置（无模型不识别）。
+                if let Err(e) = engine.init(&core_dir, model_dir) {
+                    eprintln!("[shell] ⚠ Python 引擎初始化失败：{e}（语音不可用，界面仍可用）");
                 }
+
                 // 录音浮窗（D16：webview 浮窗，Tk 截图模糊方案退役）：
                 // 无边框、透明、置顶、不进任务栏，初始隐藏，录音会话中 show/hide。
                 // 延后创建：setup 阶段连建两个 WebView2 会撞 0x800700AA（资源占用，
@@ -267,32 +366,32 @@ fn main() {
                         });
                     });
                 }
-                // 托盘两项：显示主界面 / 退出（D16 P1d，用户决策）
+
+                // 托盘两项：显示主界面 / 退出
                 eprintln!("[shell] setup：安装托盘…");
                 if let Err(e) = tray::install(app.handle()) {
                     eprintln!("[shell] 托盘安装失败：{e}");
                 }
                 eprintln!("[shell] setup：托盘就绪");
-                // 老自启值迁移（P2-③）：Python 时代指向已退役 sidecar 的
-                // Run 值覆写为壳 exe（保留自启意图；没开自启则无事可做）
+
+                // 老自启值迁移
                 match autostart::migrate_legacy() {
                     Ok(Some(old)) => eprintln!("[shell] 已迁移旧版自启项 → 壳 exe（旧值：{old}）"),
                     Ok(None) => {}
                     Err(e) => eprintln!("[shell] ⚠ 旧版自启项迁移失败：{e}（可在设置里手动重开自启）"),
                 }
-                // D16 P1b：热键采集与语音编排迁入壳。**不再拉起 Python
-                // --ptt --tray 语音服务**——两个钩子会双重触发、双重注入。
+
+                // 热键采集与语音编排迁入壳
                 if hook.active() {
                     let app = app.handle().clone();
-                    let hook = std::clone::Clone::clone(&hook); // 编排线程一份，else 分支还要用
+                    let hook = std::sync::Arc::clone(&hook);
                     // 设置共享格：voice::run 首次装载；voice_reload_settings 热更
-                    let cfg = Arc::new(Mutex::new(voice::VoiceSettings::load(&bridge)));
-                    app.manage(Arc::clone(&cfg));
+                    let cfg = std::sync::Arc::new(std::sync::Mutex::new(voice::VoiceSettings::load(&engine)));
+                    app.manage(std::sync::Arc::clone(&cfg));
                     let spawned = std::thread::Builder::new()
                         .name("voice-orchestrator".into())
-                        .spawn(move || voice::run(bridge, hook, app, cfg));
+                        .spawn(move || voice::run(std::sync::Arc::clone(&engine), hook, app, cfg));
                     if let Err(e) = spawned {
-                        // 降级不 panic：窗口/托盘仍可用，只是语音不可用
                         eprintln!("[shell] 起语音编排线程失败：{e}（语音功能不可用）");
                     }
                 } else {
@@ -309,9 +408,9 @@ fn main() {
         .expect("Tauri 初始化失败");
 
     app.run(move |_app, event| match event {
-        // 先礼后兵：shutdown() 内部先发 shutdown 方法，超时才 kill + wait 收尸。
-        // 两个事件都挂上，谁先到谁负责，函数自身可重入。
-        RunEvent::ExitRequested { .. } | RunEvent::Exit => bridge.shutdown(),
+        tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+            _app.state::<std::sync::Arc<PythonEngine>>().shutdown();
+        }
         _ => {}
     });
 }

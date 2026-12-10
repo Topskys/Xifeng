@@ -1,0 +1,207 @@
+"""PyO3 顶层接口契约探针。
+
+不需要真实模型：用桩验证 Rust 直接 import 的函数全部可调用、返回类型正确、
+语言显式传递、DB 落在 %LOCALAPPDATA%、纠错过守卫、日志不记录识别文本。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from xifeng import asr, bridge, config, correction, pipeline, settings, vad as vadlib
+
+
+class _VadStub:
+    cfg = vadlib.VadConfig()
+
+    def segment(self, pcm: np.ndarray, cfg: object = None):  # noqa: ANN001
+        return [(0, len(pcm))] if len(pcm) else []
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def engine_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN201
+    data = tmp_path / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    models = tmp_path / "models"
+    models.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("IME_DATA_DIR", str(data))
+    monkeypatch.setenv("IME_MODELS_DIR", str(models))
+    monkeypatch.setenv("IME_VAD_MODEL", str(models / "silero_vad.onnx"))
+    monkeypatch.setenv("IME_LLM_MODEL", str(models / "qwen.gguf"))
+    monkeypatch.delenv("IME_DB", raising=False)
+    monkeypatch.delenv("XIFENG_MOCK_TEXT", raising=False)
+
+    # 真实 config.json：验证设置单一真源，而不是 pipeline 里的硬编码
+    (data / "config.json").write_text(
+        json.dumps({
+            "language": "en",
+            "threads": 2,
+            "use_itn": False,
+            "model_correct": True,
+            "store_text": True,
+        }),
+        encoding="utf-8",
+    )
+
+    calls: dict[str, object] = {"load_kwargs": [], "asr_input": [], "correct_mode": "reject"}
+    state = {"backend": ""}
+
+    def fake_load(**kwargs):  # noqa: ANN001, ANN202
+        calls["load_kwargs"].append(kwargs)  # type: ignore[union-attr]
+        state["backend"] = "stub"
+        assert kwargs["language"] in settings.LANGUAGES  # G22：显式合法语言
+
+    def fake_transcribe(pcm, sample_rate):  # noqa: ANN001, ANN202
+        calls["asr_input"].append(pcm)  # type: ignore[union-attr]
+        assert isinstance(pcm, np.ndarray), "必须直传 ndarray，不许 .tobytes() 复制"
+        return {"text": "测试 文本", "lang": "en", "rtf": 0.0, "ms": 1}
+
+    def fake_correct(text, **_kwargs):  # noqa: ANN001, ANN202
+        if calls["correct_mode"] == "reject":
+            return correction.CorrectionResult(text=text, reason="drop")
+        return correction.CorrectionResult(
+            text="测试 文本修正", applied=True, reason="ok", fixes=1, ms=1
+        )
+
+    monkeypatch.setattr(asr, "load", fake_load)
+    monkeypatch.setattr(asr, "warmup", lambda: None)
+    monkeypatch.setattr(asr, "transcribe", fake_transcribe)
+    monkeypatch.setattr(asr, "backend", lambda: state["backend"])
+    monkeypatch.setattr(asr, "close", lambda: state.update(backend=""))
+    monkeypatch.setattr(asr, "config", lambda: {
+        "backend": state["backend"], "language": "en", "use_itn": False, "model_dir": ""
+    })
+    monkeypatch.setattr(vadlib, "load_vad", lambda *_a, **_k: _VadStub())
+    llm = models / "qwen" / correction.MODEL_FILENAME
+    llm.parent.mkdir(parents=True, exist_ok=True)
+    llm.write_bytes(b"stub")
+    monkeypatch.setattr(pipeline, "_llm_model_path", lambda _root: llm)
+    monkeypatch.setattr(correction, "load", lambda *_a, **_k: True)
+    monkeypatch.setattr(correction, "loaded", lambda: True)
+    monkeypatch.setattr(correction, "warmup", lambda: 1)
+    monkeypatch.setattr(correction, "correct", fake_correct)
+    monkeypatch.setattr(correction, "close", lambda: None)
+
+    yield calls  # type: ignore[misc]
+
+    pipeline.shutdown()
+    pipeline._pipeline.ready = False  # noqa: SLF001
+    pipeline._pipeline._store = None  # noqa: SLF001
+
+
+def test_initialize_status_and_settings(engine_stub: dict, capsys: pytest.CaptureFixture) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    assert len(engine_stub["load_kwargs"]) == 1  # type: ignore[arg-type]
+    assert engine_stub["load_kwargs"][0]["language"] == "en"  # type: ignore[index]
+
+    st = json.loads(pipeline.status_json())
+    assert st["ready"] is True
+    assert st["language"] == "en"
+    assert st["corrector"] is True
+    assert st["vad"] is True
+    assert json.loads(pipeline.get_engine_status()) == st
+
+    cfg = json.loads(pipeline.get_settings_json())
+    assert cfg["language"] == "en"
+    assert cfg["threads"] == 2
+    assert cfg["model_correct"] is True
+
+    # 日志禁止记录识别文本全文（此时还没文本，后面再查一次）
+    assert "测试 文本" not in capsys.readouterr().err
+
+
+def test_transcribe_audio_accepts_ndarray_and_bytes(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    pcm = (np.sin(np.arange(4000) / 20) * 10000).astype(np.int16)
+    assert pipeline.transcribe_audio(pcm, 16000) == "测试 文本"
+    assert isinstance(engine_stub["asr_input"][0], np.ndarray)  # type: ignore[index]
+
+    raw = np.arange(2000, dtype=np.int16).tobytes()
+    assert pipeline.transcribe_audio(raw, 16000) == "测试 文本"
+
+
+def test_correct_text_passes_guard(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    assert pipeline.correct_text("帮我把文件提交") == "帮我把文件提交"  # 守卫拒绝
+    engine_stub["correct_mode"] = "accept"
+    assert pipeline.correct_text("帮我把文件提交") == "测试 文本修正"
+
+
+def test_session_record_returns_dict_and_no_text_in_logs(
+    engine_stub: dict, capsys: pytest.CaptureFixture  # noqa: ANN001
+) -> None:
+    pipeline.initialize("models")
+    res = pipeline.session_record({
+        "outcome": "Injected", "chars": 4, "text": "测试 文本", "raw_text": "测试 文本"
+    })
+    assert isinstance(res, dict)
+    assert res["id"] >= 1
+    assert "测试 文本" not in capsys.readouterr().err
+
+
+def test_update_config_and_set_language(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    res = pipeline.update_config('{"language":"ja"}')
+    assert isinstance(res, str) and json.loads(res)["ok"] is True
+    assert json.loads(pipeline.get_settings_json())["language"] == "ja"
+    assert pipeline._pipeline.language == "ja"  # noqa: SLF001
+
+    res2 = pipeline.set_language("ko")
+    assert json.loads(res2)["language"] == "ko"
+    assert config.config_path().read_text(encoding="utf-8").find('"ko"') >= 0
+
+    with pytest.raises(ValueError, match="不支持的识别语言"):
+        pipeline.set_language("auto")  # G22：auto 禁止
+
+
+def test_shutdown_is_idempotent(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    pipeline.shutdown()
+    assert json.loads(pipeline.status_json())["ready"] is False
+    pipeline.shutdown()
+
+
+def test_py_call_routes_return_json_strings(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    for name in ("bootstrap", "stats", "history", "settings_save", "settings_reset",
+                 "theme", "models_find", "models_add", "models_use",
+                 "models_download_start", "models_download_status",
+                 "models_download_cancel", "autostart", "prune", "open",
+                 "check_update", "asr_stream_cancel", "get_engine_status",
+                 "update_config", "set_language"):
+        assert callable(getattr(pipeline, name)), name
+    assert json.loads(pipeline.asr_stream_cancel())["ok"] is True
+    assert isinstance(pipeline.settings_save(language="zh"), str)
+    assert json.loads(pipeline.get_settings_json())["language"] == "zh"
+
+
+def test_bridge_wrap_is_zero_copy_readonly() -> None:
+    raw = np.arange(10, dtype="<i2").tobytes()
+    arr = bridge.wrap_pcm_i16(raw)
+    assert arr.dtype == np.int16
+    assert not arr.flags.writeable
+    assert np.shares_memory(arr, np.frombuffer(raw, dtype="<i2"))
+    assert arr.base is not None
+
+    contiguous = bridge.as_contiguous_f32(arr)
+    assert contiguous.dtype == np.float32 and contiguous.flags.c_contiguous
+    assert bridge.as_contiguous_f32(contiguous) is contiguous
+
+    with pytest.raises(ValueError):
+        bridge.wrap_pcm_i16(raw, sample_rate=0)
+
+
+def test_db_goes_to_data_dir_not_model_dir(engine_stub: dict) -> None:  # noqa: ANN001
+    pipeline.initialize("models")
+    import os
+
+    expected = Path(os.environ["IME_DATA_DIR"]) / "xifeng.db"
+    assert expected.is_file(), "数据库 MUST 落 %LOCALAPPDATA%\\Xifeng（D21）"
+    assert not (Path("models") / "xifeng.db").exists()

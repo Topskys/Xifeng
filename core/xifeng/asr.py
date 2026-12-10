@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from . import envs, paths
 
 
@@ -36,11 +38,17 @@ _state = _State()
 MOCK_TEXT_ENV = "XIFENG_MOCK_TEXT"
 
 
-def _mock_text(pcm: bytes, sample_rate: int) -> str:
+def _pcm_nbytes(pcm: bytes | np.ndarray) -> int:
+    """PCM 字节数。ndarray 的 `len()` 是采样数，不能当字节数用。"""
+    nbytes = getattr(pcm, "nbytes", None)
+    return int(nbytes) if nbytes is not None else len(pcm)
+
+
+def _mock_text(pcm: bytes | np.ndarray, sample_rate: int) -> str:
     override = envs.get("MOCK_TEXT")
     if override is not None:
         return override
-    seconds = len(pcm) / 2 / max(1, sample_rate)
+    seconds = _pcm_nbytes(pcm) / 2 / max(1, sample_rate)
     if seconds < 0.3:
         return ""
     return "呃 今天 我们 嗯 开个会，讨论一下 PyO3 的 接入方案。"
@@ -79,15 +87,19 @@ _CONTAINER_MAGIC: tuple[tuple[bytes, int, str], ...] = (
 )
 
 
-def _container_kind(pcm: bytes) -> str | None:
-    """识别被误当 PCM 传进来的容器字节；不是容器返回 None。"""
+def _container_kind(pcm: bytes | np.ndarray) -> str | None:
+    """识别被误当 PCM 传进来的容器字节；不是容器返回 None。
+
+    ndarray 只取头部 16 字节做检查（一次极小拷贝），不复制整段音频。
+    """
+    head = pcm[:16].tobytes() if isinstance(pcm, np.ndarray) else pcm
     for magic, offset, extra in _CONTAINER_MAGIC:
-        if pcm.startswith(magic) and (not extra or pcm[offset : offset + len(extra)] == extra):
+        if head.startswith(magic) and (not extra or head[offset : offset + len(extra)] == extra):
             return magic.decode("ascii", "replace")
     return None
 
 
-def _reject_container(pcm: bytes) -> None:
+def _reject_container(pcm: bytes | np.ndarray) -> None:
     """容器字节显式报错，不静默出垃圾（见 `transcribe` 文档）。"""
     kind = _container_kind(pcm)
     if kind is not None:
@@ -166,13 +178,13 @@ def warmup() -> None:
     transcribe(silence, 16000)
 
 
-def transcribe(pcm: bytes, sample_rate: int = 16000) -> dict:
-    """pcm 为小端 i16 单声道字节流。空文本是合法结果，不抛异常。
+def transcribe(pcm: bytes | np.ndarray, sample_rate: int = 16000) -> dict:
+    """pcm 为小端 i16 单声道字节流 **或 i16 numpy 数组**。空文本合法，不抛异常。
 
-    容器字节（WAV/MP3）MUST NOT 直接进来：`np.frombuffer` 会把 RIFF 头
-    当成采样、把压缩帧当成 PCM，**不报错**，只是吐出一段驴唇不对马嘴的
-    文本——排查时最费时间的就是这种"看起来跑通了"的输入错误。
-    读文件请用 `xifeng.audio.read_wav()`。
+    单进程 PyO3 热路径传进来的是 numpy 数组：`np.frombuffer` 直接复用它的
+    内存（只读视图，零拷贝），只在 sherpa 需要 float32 时做一次必要的转换；
+    绝不 `.tobytes()` 复制整段音频。非连续数组必须 `ascontiguousarray`，
+    否则 frombuffer 会报 buffer 不连续——这次拷贝是底层约束，无法省。
     """
     if _state.backend == "":
         load(backend="auto")
@@ -184,10 +196,12 @@ def transcribe(pcm: bytes, sample_rate: int = 16000) -> dict:
     if _state.backend == "mock":
         text = _mock_text(pcm, sample_rate)
         ms = int((time.perf_counter() - t0) * 1000)
-        audio_s = len(pcm) / 2 / max(1, sample_rate)
+        audio_s = _pcm_nbytes(pcm) / 2 / max(1, sample_rate)
         return {"text": text, "lang": "zh", "rtf": 0.0, "ms": ms, "audio_s": round(audio_s, 2)}
 
-    import numpy as np
+    if isinstance(pcm, np.ndarray):
+        if pcm.dtype != np.int16 or not pcm.flags.c_contiguous:
+            pcm = np.ascontiguousarray(pcm, dtype=np.int16)
 
     samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if samples.size == 0:
@@ -225,3 +239,13 @@ def config() -> dict:
         "use_itn": _state.use_itn,
         "model_dir": _state.model_dir,
     }
+
+
+def close() -> None:
+    """释放 ASR 资源。"""
+    global _state
+    _state.recognizer = None
+    _state.backend = ""
+    _state.model_dir = ""
+    _state.language = ""
+    _state.use_itn = True

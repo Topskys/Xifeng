@@ -13,12 +13,16 @@ M0 的串联顺序与 spec.md §1 状态机一致，不做的部分刻意留空�
 
 from __future__ import annotations
 
+import json
+import sys
+import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 
-from . import asr, correction, inject as inject_mod, postprocess
+from . import asr, bridge, config, correction, inject as inject_mod, paths, postprocess, settings
 from . import vad as vadlib
 from .trace import Outcome, Trace, TraceSink
 
@@ -353,3 +357,557 @@ class Pipeline:
         if self.sink is not None:
             self.sink.write(trace)
         return Result(trace=trace, text=text, raw=raw, cleaned=cleaned)
+
+
+# ===========================================================================
+# 单进程 PyO3 接口（Rust 直接 import xifeng.pipeline 调用）
+# ===========================================================================
+#
+# 上面保留的 Pipeline / prepare_pcm / record_* 是 IPC 与 CLI 的运行时契约
+# （D16 的流式修复依赖 prepare_pcm），不能删。下面才是单进程的新入口：
+# - 模型常驻：initialize 只加载一次 + warmup；推理线程绝不按次加载模型
+# - 推理线程由 Rust 的 spawn_blocking 提供；这里用同一把锁串住加载/ASR/纠错
+# - 文本后处理归 Rust（ime-post），Python 只出 ASR 原文 / 过守卫的纠错文本
+# - 日志只记长度/耗时/outcome，禁止记录识别文本全文
+# - 设置单一真源是 config.json（settings/config），本文件不硬编码
+# - py_call（main.rs:96）把返回值 extract::<String>() 当 JSON 解析，
+#   所以所有管理接口都返回 **JSON 字符串**，不是 dict
+#
+# 设计文档（接口清单）的五个主接口：
+#   initialize / transcribe_audio / correct_text / get_engine_status / update_config
+# 进度报告中的 status_json / get_settings_json / session_record / shutdown 保留为
+# 兼容别名，Rust 侧按设计文档调用即可。
+
+
+def _log(msg: str) -> None:
+    """日志只走 stderr —— stdout 仍是 IPC 协议专用通道（双进程兼容期）。"""
+    try:
+        print(f"[pipeline] {msg}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - stderr 不可写也不能影响推理
+        pass
+
+
+def _json(obj: object) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True)
+
+
+def _asr_model_dir(root: Path) -> str:
+    """兼容两种布局：model.int8.onnx 直接在 root 下，或在 root/sensevoice 下。"""
+    for cand in (root, root / "sensevoice", root / "asr" / "sensevoice-small-int8"):
+        if (cand / "tokens.txt").is_file() and (
+            (cand / "model.int8.onnx").is_file() or (cand / "model.onnx").is_file()
+        ):
+            return str(cand)
+    return str(root)
+
+
+def _vad_model_path(root: Path) -> Path:
+    for cand in (
+        root / "silero" / "silero_vad.onnx",
+        root / "vad" / "silero_vad.onnx",
+        root / "silero_vad.onnx",
+    ):
+        if cand.is_file():
+            return cand
+    return paths.vad_model_path()
+
+
+def _llm_model_path(root: Path) -> Path | None:
+    for cand in (
+        root / "qwen" / correction.MODEL_FILENAME,
+        root / "llm" / correction.MODEL_FILENAME,
+        root / correction.MODEL_FILENAME,
+    ):
+        if cand.is_file():
+            return cand
+    candidate = correction.model_path()
+    return candidate if candidate.is_file() else None
+
+
+def _coerce_pcm(pcm: object) -> np.ndarray:
+    """把 ndarray / bytes 统一成连续 i16 ndarray；bytes 走 frombuffer 零拷贝视图。
+
+    归一化 float32 数组（[-1,1]）只在确实像归一化值时乘 32767；Rust 直接
+    交出的 f32 整值缓冲按原值转换。这里只处理"形状"，数值 Scaling 不改变
+    ASR 语义（SenseVoice 内部再 /32768）。
+    """
+    if isinstance(pcm, np.ndarray):
+        arr = pcm
+        if arr.dtype.kind == "f" and arr.dtype != np.int16:
+            scale = 1.0
+            if arr.size:
+                peak = float(np.max(np.abs(arr)))
+                if peak <= 1.5:
+                    scale = 32767.0
+            arr = np.ascontiguousarray(arr * scale if scale != 1.0 else arr)
+        if arr.dtype != np.int16:
+            arr = np.ascontiguousarray(arr, dtype=np.int16)
+        elif not arr.flags.c_contiguous:
+            arr = np.ascontiguousarray(arr)
+        return arr
+    # bytes / bytearray / memoryview：frombuffer 是共享内存的只读视图
+    return bridge.wrap_pcm_i16(pcm)  # type: ignore[arg-type]
+
+
+class _Engine:
+    """单进程推理引擎单例。所有耗时调用由 Rust 工作线程进入，此处只做串行化。"""
+
+    #: session_record 接受的参数（与 AsrRuntime.session_record 签名一致）
+    _SESSION_KEYS = frozenset({
+        "outcome", "chars", "e2e_ms", "ms_asr", "ms_post", "ms_inject",
+        "speech_ms", "strategy", "fixes", "error",
+        "text", "raw_text", "clean_text",
+    })
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.model_dir = ""
+        self.language = asr.DEFAULT_LANGUAGE
+        self.threads = asr.DEFAULT_THREADS
+        self.use_itn = asr.DEFAULT_USE_ITN
+        self.trim_silence = True
+        self.model_correct = False
+        self.store_text = True
+        self.correction_history_limit = correction.DEFAULT_HISTORY_LIMIT
+        self.correction_prompt = ""
+        self._lock = threading.RLock()
+        self._vad: vadlib.SileroVad | None = None
+        self._store: object | None = None
+        self._correct_ready = False
+        self._init_error = ""
+
+    # ------------------------------------------------------------ 设置（单一真源 config.json）
+
+    def _settings(self) -> settings.Settings:
+        return settings.load()
+
+    def _apply_config(self, s: settings.Settings, *, model_dir: str | None = None) -> bool:
+        """把 config.json 的构造参数同步进运行时；变了就重建 recognizer（D24/D25）。
+
+        G22：language 必须显式且合法（zh/en/ja/ko/yue），绝不静默退回 auto。
+        """
+        lang = str(s.language or "").strip().lower()
+        if lang not in settings.LANGUAGES:
+            raise ValueError(
+                f"不支持的识别语言：{s.language!r}（支持：{', '.join(settings.LANGUAGES)}）"
+            )
+        threads = int(s.threads)
+        use_itn = bool(s.use_itn)
+        new_dir = self.model_dir if model_dir is None else str(model_dir)
+        changed = (
+            lang != self.language
+            or threads != self.threads
+            or use_itn != self.use_itn
+            or (model_dir is not None and new_dir != self.model_dir)
+        )
+        self.language, self.threads, self.use_itn = lang, threads, use_itn
+        self.model_dir = new_dir
+        self.trim_silence = bool(s.trim_silence)
+        self.model_correct = bool(s.model_correct)
+        self.store_text = bool(s.store_text)
+        self.correction_history_limit = int(s.correction_history_limit)
+        self.correction_prompt = str(s.correction_prompt or "")[: correction.MAX_PROMPT_CHARS]
+        if changed and asr.backend() not in ("", "unloaded"):
+            self._reload_asr()
+        return changed
+
+    def _reload_asr(self) -> None:
+        """重建 recognizer：language/threads/model_dir/ITN 都是构造参数。"""
+        with self._lock:
+            asr.load(
+                model_dir=_asr_model_dir(Path(self.model_dir)) if self.model_dir else None,
+                threads=self.threads,
+                backend="auto",
+                language=self.language,
+                use_itn=self.use_itn,
+            )
+            asr.warmup()
+        _log(
+            f"ASR 已重建 language={self.language} threads={self.threads} "
+            f"use_itn={self.use_itn}"
+        )
+
+    # ------------------------------------------------------------ 生命周期
+
+    def initialize(self, model_dir: str) -> None:
+        if not isinstance(model_dir, str) or not model_dir.strip():
+            raise ValueError("initialize.model_dir 必须是非空字符串")
+        with self._lock:
+            if self.ready:
+                return
+            self._apply_config(self._settings(), model_dir=model_dir)
+            root = Path(model_dir)
+            try:
+                asr.load(
+                    model_dir=_asr_model_dir(root),
+                    threads=self.threads,
+                    backend="auto",
+                    language=self.language,     # G22：显式指定，不依赖默认值
+                    use_itn=self.use_itn,
+                )
+            except asr.AsrError as exc:
+                self._init_error = str(exc)
+                _log(f"ASR 加载失败：{exc}")
+                raise
+            asr.warmup()                        # 一次，常驻；禁止按次加载
+            self._vad = vadlib.load_vad(_vad_model_path(root))
+            _log("VAD 已加载" if self._vad is not None else "VAD 模型缺失，回退能量法")
+            if self.model_correct:
+                llm = _llm_model_path(root)
+                if llm is not None:
+                    self._correct_ready = bool(correction.load(str(llm), threads=self.threads))
+                    if self._correct_ready:
+                        correction.warmup()
+                    else:
+                        _log(f"纠错模型不可用：{correction.last_error()}")
+                else:
+                    self.model_correct = False
+                    _log("纠错模型缺失，本次关闭纠错")
+            # D21：数据库 MUST 在 %LOCALAPPDATA%\Xifeng，绝不在 model_dir 下
+            from .store import Store
+
+            self._store = Store(paths.db_path(), store_text=self.store_text)
+            self.ready = True
+            self._init_error = ""
+            _log(
+                f"初始化完成 backend={asr.backend()} language={self.language} "
+                f"threads={self.threads} correct={self.model_correct}"
+            )
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if asr.backend() not in ("", "unloaded"):
+                asr.close()
+            if self._vad is not None:
+                self._vad.close()
+                self._vad = None
+            if getattr(vadlib, "_SILERO", None) is not None:
+                vadlib._SILERO = None  # noqa: SLF001 - 同包内释放常驻实例
+            correction.close()
+            self._correct_ready = False
+            if self._store is not None:
+                try:
+                    self._store.close()  # type: ignore[attr-defined]
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"关闭历史库失败：{type(exc).__name__}")
+                self._store = None
+            self.ready = False
+            _log("已关闭")
+
+    # ------------------------------------------------------------ 推理
+
+    def transcribe_audio(self, pcm: object, sample_rate: int) -> str:
+        if not self.ready:
+            raise RuntimeError("engine not initialized")
+        if not isinstance(sample_rate, int) or isinstance(sample_rate, bool) or sample_rate <= 0:
+            raise ValueError(f"transcribe_audio.sample_rate 必须是正整数，收到 {sample_rate!r}")
+        arr = _coerce_pcm(pcm)
+        t0 = time.perf_counter()
+        try:
+            with self._lock:
+                # VAD 常驻，按设计文档 §3.1 ⑥ 切分；prepare_pcm 保证只做一次
+                # ASR 推理，与旧基准逐字节同源（tests/test_vad.py 覆盖）。
+                prepared, _ = prepare_pcm(
+                    arr,
+                    use_vad=self._vad is not None and sample_rate == 16000,
+                    vad=self._vad,
+                    vad_cfg=vadlib.VadConfig(sample_rate=sample_rate),
+                    trim_silence=self.trim_silence,
+                    sample_rate=sample_rate,
+                )
+                if prepared.size == 0:
+                    text = ""
+                else:
+                    # ndarray 直传：np.frombuffer 内部是视图，没有 .tobytes() 整段复制。
+                    res = asr.transcribe(prepared, sample_rate)
+                    text = str(res.get("text", ""))
+        except Exception as exc:
+            _log(
+                f"transcribe_audio 失败 in_frames={arr.size} "
+                f"{type(exc).__name__}: {exc}"
+            )
+            raise
+        ms = max(0, int((time.perf_counter() - t0) * 1000))
+        _log(
+            f"transcribe_audio 完成 in_frames={arr.size} out_chars={len(text)} "
+            f"ms={ms} outcome={'ok' if text else 'empty'}"
+        )
+        return text
+
+    def correct_text(self, raw: str) -> str:
+        if not self.ready:
+            raise RuntimeError("engine not initialized")
+        if not isinstance(raw, str):
+            raise ValueError("correct_text.raw 必须是字符串")
+        if not raw.strip() or not self.model_correct:
+            return raw
+        with self._lock:
+            if not correction.loaded():
+                return raw            # 加载失败是粘性的，绝不逐句重试
+            history: list[str] = []
+            if (
+                self._store is not None
+                and self.store_text
+                and self.correction_history_limit > 0
+            ):
+                try:
+                    history = self._store.correction_history(  # type: ignore[attr-defined]
+                        self.correction_history_limit
+                    )
+                except Exception as exc:  # noqa: BLE001 - 历史不可用不能拦住纠错
+                    _log(f"纠错历史读取失败：{type(exc).__name__}")
+            result = correction.correct(
+                raw, history=history, custom_prompt=self.correction_prompt
+            )
+        # G32：守卫在 correction.correct 内部；applied=False 一律回原文
+        if result.applied:
+            _log(
+                f"correct 采纳 in={len(raw)} out={len(result.text)} "
+                f"fixes={result.fixes} ms={result.ms}"
+            )
+            return result.text
+        _log(f"correct 拒绝 reason={result.reason} in={len(raw)} ms={result.ms}")
+        return raw
+
+    # ------------------------------------------------------------ 状态 / 设置 / 记账
+
+    def status_json(self) -> str:
+        cfg = asr.config()
+        return _json({
+            "ready": bool(self.ready),
+            "asr": asr.backend(),
+            "asr_backend": cfg.get("backend", ""),
+            "asr_loaded": bool(cfg.get("backend") not in ("", "unloaded")),
+            "vad": bool(self._vad is not None),
+            "corrector": bool(correction.loaded()),
+            "model_correct": bool(self.model_correct),
+            "store": bool(self._store is not None),
+            "language": self.language,
+            "threads": self.threads,
+            "use_itn": bool(self.use_itn),
+            "model_dir": self.model_dir,
+            "init_error": self._init_error,
+        })
+
+    def get_settings_json(self) -> str:
+        """设置 JSON：从 config.json 读，不硬编码（py_call 设置页依赖此项）。"""
+        s = self._settings()
+        data = asdict(s)
+        # 构造参数可能刚被热更，报告实际生效值
+        data.update({
+            "language": self.language,
+            "threads": self.threads,
+            "use_itn": self.use_itn,
+        })
+        return _json(data)
+
+    def update_config(self, config_json: str | dict) -> str:
+        """设计文档接口 update_config(json)：合并写 config.json 并热更构造参数。"""
+        if isinstance(config_json, dict):
+            changes = dict(config_json)
+        elif isinstance(config_json, str):
+            try:
+                changes = json.loads(config_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"update_config 不是合法 JSON：{exc}") from exc
+        else:
+            raise ValueError("update_config 需要 JSON 字符串或对象")
+        if not isinstance(changes, dict):
+            raise ValueError("update_config 的 JSON 顶层必须是对象")
+        if not config.save_raw(changes):
+            raise RuntimeError(f"config.json 写入失败：{config.config_path()}")
+        s = self._settings()
+        self._apply_config(s)
+        _log(f"设置已更新 language={self.language} threads={self.threads}")
+        return _json({"ok": True, **asdict(s)})
+
+    def set_language(self, language: str) -> str:
+        """G22 等价路径：显式校验语言、写 config.json、重建 recognizer。"""
+        if not isinstance(language, str) or language.strip().lower() not in settings.LANGUAGES:
+            raise ValueError(
+                f"不支持的识别语言：{language!r}（支持：{', '.join(settings.LANGUAGES)}）"
+            )
+        lang = language.strip().lower()
+        if not config.save_raw({"language": lang}):
+            raise RuntimeError(f"config.json 写入失败：{config.config_path()}")
+        self._apply_config(self._settings())
+        return _json({"ok": True, "language": self.language, "reloaded": True})
+
+    def session_record(self, record: dict) -> dict:
+        """记账：复用 AsrRuntime.session_record 的校验/隐私语义，返回 dict。"""
+        if not isinstance(record, dict):
+            raise ValueError("session_record.record 必须是对象")
+        if self._store is None:
+            return {"id": -1, "error": "no-store"}
+        from .asr_runtime import AsrRuntime  # 延迟导入：asr_runtime 反向 import prepare_pcm
+
+        runtime = AsrRuntime(
+            store=self._store,
+            autostart_warmup=False,
+            language=self.language,
+            threads=self.threads,
+            use_itn=self.use_itn,
+        )
+        kwargs = {k: v for k, v in record.items() if k in self._SESSION_KEYS}
+        try:
+            return runtime.session_record(**kwargs)
+        except Exception as exc:  # noqa: BLE001 - 记账失败不影响已完成的注入
+            _log(f"session_record 失败：{type(exc).__name__}")
+            return {"id": -1, "error": type(exc).__name__}
+
+
+_pipeline = _Engine()
+
+
+# ---------------------------------------------------------------------------
+# py_call 管理接口：main.rs 动态派发到本模块，一律返回 JSON 字符串
+# ---------------------------------------------------------------------------
+
+
+def _api() -> object:
+    """构造 webgui.Api：设置/历史/模型等管理逻辑只有一份实现。"""
+    from .webgui import Api
+
+    if _pipeline._store is None:  # noqa: SLF001 - 同包内共享历史库
+        from .store import Store
+
+        _pipeline._store = Store(paths.db_path(), store_text=_pipeline.store_text)
+    return Api(_pipeline._store)
+
+
+def _api_call(name: str, *args: object, **kwargs: object) -> str:
+    result = getattr(_api(), name)(*args, **kwargs)
+    return result if isinstance(result, str) else _json(result)
+
+
+def bootstrap() -> str:
+    return _api_call("bootstrap")
+
+
+def stats(period: str = "today") -> str:
+    return _api_call("stats", period)
+
+
+def history(period: str = "all", offset: int = 0, limit: int = 50) -> str:
+    return _api_call("history", period, int(offset), int(limit))
+
+
+def history_delete(id: int) -> str:  # noqa: A002 - 前端契约字段名就是 id
+    return _api_call("history_delete", {"id": int(id)})
+
+
+def settings_save(**changes: object) -> str:
+    res = _api_call("settings_save", dict(changes))
+    _pipeline._apply_config(_pipeline._settings())  # noqa: SLF001
+    return res
+
+
+def settings_reset() -> str:
+    res = _api_call("settings_reset")
+    _pipeline._apply_config(_pipeline._settings())  # noqa: SLF001
+    return res
+
+
+def theme(theme: str = "dark") -> str:  # noqa: A002 - 前端契约字段名
+    res = _api_call("theme", {"theme": theme})
+    _pipeline._apply_config(_pipeline._settings())  # noqa: SLF001
+    return res
+
+
+def models_use(path: str) -> str:
+    res = _api_call("models_use", {"path": path})
+    if Path(str(path)).is_dir():
+        _pipeline.model_dir = str(Path(str(path)).resolve())
+        if asr.backend() not in ("", "unloaded"):
+            _pipeline._reload_asr()  # noqa: SLF001
+    return res
+
+
+def models_find(name: str, files: list) -> str:
+    return _api_call("models_find", {"name": name, "files": files})
+
+
+def models_add(name: str, files: list) -> str:
+    return _api_call("models_add", {"name": name, "files": files})
+
+
+def models_download_start(mirror: str = "hf-mirror", dir: str | None = None) -> str:  # noqa: A002
+    body: dict[str, object] = {"mirror": mirror}
+    if dir:
+        body["dir"] = dir
+    return _api_call("models_download_start", body)
+
+
+def models_download_status(job_id: str) -> str:
+    return _api_call("models_download_status", {"job_id": job_id})
+
+
+def models_download_cancel(job_id: str) -> str:
+    return _api_call("models_download_cancel", {"job_id": job_id})
+
+
+def autostart(enabled: bool = False) -> str:
+    return _api_call("autostart", {"enabled": enabled})
+
+
+def prune() -> str:
+    return _api_call("prune")
+
+
+def open(path: str = "") -> str:  # noqa: A001 - 前端契约方法名
+    return _api_call("open", {"path": path})
+
+
+def check_update() -> str:
+    return _api_call("check_update")
+
+
+def asr_stream_cancel() -> str:
+    """单进程下流式分段由壳侧管理；Python 侧无会话时显式说明，不假装取消成功。"""
+    return _json({"ok": True, "managed_by": "shell", "active_stream": False})
+
+
+# ---------------------------------------------------------------------------
+# 供 PyO3 顶层 import 调用的函数接口
+# ---------------------------------------------------------------------------
+
+
+def initialize(model_dir: str) -> None:
+    _pipeline.initialize(model_dir)
+
+
+def transcribe_audio(pcm: np.ndarray, sample_rate: int) -> str:
+    return _pipeline.transcribe_audio(pcm, sample_rate)
+
+
+def correct_text(raw: str) -> str:
+    return _pipeline.correct_text(raw)
+
+
+def status_json() -> str:
+    return _pipeline.status_json()
+
+
+def get_engine_status() -> str:
+    """设计文档五接口之一：status_json 的别名（py_call 也走这里）。"""
+    return _pipeline.status_json()
+
+
+def get_settings_json() -> str:
+    return _pipeline.get_settings_json()
+
+
+def update_config(config_json: str | dict) -> str:
+    return _pipeline.update_config(config_json)
+
+
+def set_language(language: str) -> str:
+    return _pipeline.set_language(language)
+
+
+def session_record(record: dict) -> dict:
+    return _pipeline.session_record(record)
+
+
+def shutdown() -> None:
+    _pipeline.shutdown()

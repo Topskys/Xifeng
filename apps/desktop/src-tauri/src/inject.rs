@@ -864,6 +864,40 @@ pub fn key_up(vk: u16) {
 #[cfg(not(windows))]
 pub fn key_up(_vk: u16) {}
 
+/// e2e 专用：合成按键**不带 MAGIC**，必须走真实钩子链路（voice_test）。
+/// 正式路径绝不能用它——正常注入必须带 MAGIC，否则自己的钩子会把
+/// Ctrl/Shift 当成用户按键（G20）。
+#[cfg(windows)]
+pub fn test_key(vk: u16, down: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    let flags = if down {
+        KEYBD_EVENT_FLAGS(0)
+    } else {
+        KEYEVENTF_KEYUP
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe {
+        let _ = SendInput([input].as_slice(), std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn test_key(_vk: u16, _down: bool) {}
+
 /// 把文本打到当前光标处，并告诉调用方实际用了哪种策略。不 panic。
 #[cfg(windows)]
 pub fn inject_ex(text: &str, snap: Option<&FocusSnapshot>, cfg: &InjectConfig) -> InjectResult {

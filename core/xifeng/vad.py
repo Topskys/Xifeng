@@ -298,6 +298,10 @@ class SileroVad:
         raw = probs_to_segments(probs, cfg, window=w, total_samples=pcm.size)
         return _finalize(raw, pcm.size, cfg)
 
+    def close(self) -> None:
+        """释放 VAD 资源。"""
+        self._model = None
+
 
 _SILERO: SileroVad | None = None
 

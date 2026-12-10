@@ -348,10 +348,13 @@ def test_models_download_start_returns_job_id(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """models_download_start 返回 job_id，状态为 queued，不实际下载。"""
-    started: list[str] = []
+    started: list[tuple[str, str, str]] = []
 
-    def fake_worker(job_id: str, mirror: str, dest: str, script: str, python_exe: str) -> None:
-        started.append(job_id)
+    # 签名与 webgui._download_worker 保持一致（3 参数）：以前这里是 5 参数
+    # （含 script/python_exe），靠 fake 掩盖了"实现依赖仓库根脚本"的事实，
+    # 于是安装版必然的失败在测试里永远是绿的（G50）。
+    def fake_worker(job_id: str, mirror: str, dest: str) -> None:
+        started.append((job_id, mirror, dest))
 
     monkeypatch.setattr(webgui, "_download_worker", fake_worker)
 
@@ -360,16 +363,39 @@ def test_models_download_start_returns_job_id(
     assert "job_id" in res["result"]
     assert res["result"]["status"] == "queued"
     assert len(started) == 1           # 后台线程确实被启动
+    assert started[0][1] == "hf-mirror"
 
 
-def test_models_download_start_invalid_mirror(store: Store) -> None:
-    """非法镜像源返回错误，不启动下载。"""
-    res = _run(
-        store,
-        {"id": 1, "method": "models_download_start", "params": {"mirror": "ftp"}},
-    )[1]
-    assert "error" in res["result"]
-    assert "无效镜像源" in res["result"]["error"]
+def test_models_download_start_rejects_unavailable_mirror(store: Store) -> None:
+    """不可用的镜像源返回错误、不启动下载，且**不静默回落到别的源**。
+
+    `modelscope` / `local` 曾在可选列表里：前者的 URL 是按 HuggingFace 仓库名
+    拼出来的，实测两个文件都 404；后者根本没有对应实现，旧代码把它悄悄映射成
+    hf-mirror。用户点了只会等到失败或拿到意料之外的源——宁可显式报错。
+    """
+    for bad in ("modelscope", "local", "ftp"):
+        res = _run(
+            store,
+            {"id": 1, "method": "models_download_start", "params": {"mirror": bad}},
+        )[1]
+        assert "error" in res["result"], bad
+        assert "无效镜像源" in res["result"]["error"], bad
+
+
+def test_models_download_start_defaults_to_hf_mirror(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """省略 mirror 用默认源（契约允许），不是报错。"""
+    seen: list[str] = []
+
+    def fake_worker(job_id: str, mirror: str, dest: str) -> None:
+        seen.append(mirror)
+
+    monkeypatch.setattr(webgui, "_download_worker", fake_worker)
+    res = _run(store, {"id": 1, "method": "models_download_start", "params": {}})[1]
+    assert res["result"]["status"] == "queued"
+    assert "job_id" in res["result"]
+    assert seen == ["hf-mirror"]
 
 
 def test_models_download_status_unknown_job(store: Store) -> None:
@@ -396,7 +422,7 @@ def test_models_download_full_flow(store: Store, monkeypatch: pytest.MonkeyPatch
     """启动 → 查询 → 取消 完整流程，不实际下载。"""
     states: list[str] = []
 
-    def fake_worker(job_id: str, mirror: str, dest: str, script: str, python_exe: str) -> None:
+    def fake_worker(job_id: str, mirror: str, dest: str) -> None:
         states.append("running")
         import time as _t
         _t.sleep(0.2)                  # 模拟下载耗时
@@ -404,7 +430,7 @@ def test_models_download_full_flow(store: Store, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(webgui, "_download_worker", fake_worker)
 
-    start = _run(store, {"id": 1, "method": "models_download_start", "params": {"mirror": "modelscope"}})[1]
+    start = _run(store, {"id": 1, "method": "models_download_start", "params": {"mirror": "hf-mirror"}})[1]
     job_id = start["result"]["job_id"]
 
     # 查询：应该是 running（或已被 fake_worker 改成 completed）

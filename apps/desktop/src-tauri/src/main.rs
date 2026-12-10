@@ -93,6 +93,20 @@ async fn voice_reload_settings(
     Ok(())
 }
 
+/// Python 管理端点返回 JSON 字符串时，把它还原成 serde 对象再交给前端。
+/// 非 JSON 字符串（纯文本/错误说明）保持原样，避免误吞信息。
+fn unwrap_json_string(v: serde_json::Value) -> serde_json::Value {
+    if let serde_json::Value::String(s) = &v {
+        let t = s.trim();
+        if t.starts_with('{') || t.starts_with('[') {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(t) {
+                return parsed;
+            }
+        }
+    }
+    v
+}
+
 /// 前端唯一入口：把一次方法调用透传给 Python 核（用于设置/历史/模型等管理接口）。
 #[tauri::command]
 async fn py_call(
@@ -113,7 +127,11 @@ async fn py_call(
                 }
             }
             let result = pipeline.call_method(&method, (), Some(&kwargs))?;
-            py_to_json(py, &result)
+            // pipeline 的管理端点统一返回 **JSON 字符串**（config/settings 真源那层
+            // 的历史契约）。py_to_json 会把它再 json.dumps 一次，前端就只拿到
+            // 字符串，`b.settings.theme` 抛错 → 永远停在"正在连接本地服务"。
+            // 这里把这种字符串解回对象；普通字符串/数字原样透传。
+            Ok(unwrap_json_string(py_to_json(py, &result)?))
         })
         .map_err(|e| format!("Python 调用失败：{e}"))
     })

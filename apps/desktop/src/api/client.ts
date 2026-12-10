@@ -3,8 +3,9 @@
  * 页面只认 `api.xxx()`，不关心底下走哪条通道。
  */
 
-import { ROUTES } from "@/api/routes"
-import { httpCall, tauriInvoke, unwrapIpc } from "@/api/transport"
+// 用显式 .ts 后缀：Node 24 的 --experimental-strip-types 直接跑 transport-check 时不认省略后缀
+import { ROUTES } from "./routes.ts"
+import { httpCall, tauriInvoke, unwrapIpc } from "./transport.ts"
 import type {
   Bootstrap,
   HistoryRow,
@@ -13,8 +14,8 @@ import type {
   StatsPayload,
   StreamEnd,
   StreamSegment,
-} from "@/api/types"
-import { STREAM_EVENT } from "@/api/types"
+} from "./types.ts"
+import { STREAM_EVENT } from "./types.ts"
 
 async function call<T>(path: string, params: Record<string, unknown> = {}): Promise<T> {
   const route = ROUTES[path]

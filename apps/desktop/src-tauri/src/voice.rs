@@ -573,26 +573,17 @@ fn wait_for_press(
             }
         }
 
-        let mut combo = hook.combo();
-        loop {
-            // drain_presses 是 take 语义：这里消费，popup 线程只读 down_except。
-            let fresh = hook.drain_presses();
-            if fresh.iter().any(|vk| !vks.contains(vk) && *vk != VK_ESCAPE) {
-                combo = true;
-            }
-            if combo || hook.combo() || !hook.down_except(vks).is_empty() {
-                combo = true;
-                break;
-            }
-            // 松开是正常 PTT 的结束信号：跳出内层观察即可，下面不再因为
-            // "已松手"而作废（run() 的循环会继续 drain 尾音并收尾）。
-            if !hook.pressed(vks) {
-                break;
-            }
-            std::thread::sleep(poll);
-        }
         let (popup_shown, popup_combo) = popup.join().unwrap_or((false, true));
-        if !combo && !popup_combo {
+        let fresh = hook.drain_presses();
+        // 关键：按下即返回。不能在这里等松开——run() 里的 mic.begin()（启动
+        // feeder / 写音量电平 / 开始喂送）在 wait_for_press 之后，等松开才返回
+        // 就会让整个会话的采集、动效、识别都推迟到松手那一刻（用户实测"松手才动"）。
+        // 组合键与松手都由 run() 的循环处理。
+        let combo = hook.combo()
+            || popup_combo
+            || fresh.iter().any(|vk| !vks.contains(vk) && *vk != VK_ESCAPE)
+            || !hook.down_except(vks).is_empty();
+        if !combo {
             // 焦点快照在开麦/弹窗之后、注入之前取；注入前还会再次校验。
             return Some((t_down, snapshot_focus()));
         }

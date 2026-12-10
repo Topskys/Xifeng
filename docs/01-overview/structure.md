@@ -122,3 +122,48 @@ flowchart TB
 ```
 
 > `AGENTS.md` G25：不要把 SQLite/配置放到 exe 同级；安装目录只放程序与运行时。
+
+## 6. 一次语音会话时序（0.4.0 修正后）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant HK as 钩子线程
+    participant OR as 编排线程 voice::run
+    participant OV as 浮窗 webview
+    participant FD as 喂送线程
+    participant PY as PythonEngine / pipeline
+    participant IN as inject / ime-post
+
+    U->>HK: 按下右 Ctrl
+    HK->>OR: 状态机置位（原子）
+    OR->>OR: wait_for_press 按下即返回
+    par 并行
+        OR->>OV: show_overlay
+    and
+        OR->>OR: mic.arm + mic.start 开麦
+    end
+    OR->>FD: mic.begin 启动 feeder
+    U->>FD: 说话（音频持续入 SPSC 环）
+    loop 每 100ms
+        FD->>FD: 下混/重采样 → 算 10ms 窗峰值
+        FD->>FD: LEVEL_FIXED = peak
+        OV->>OR: 30fps get_level
+        OR-->>OV: 当前电平 → 音柱动效
+    end
+    FD->>PY: transcribe_audio（numpy 只读视图）
+    PY-->>FD: 原始文本
+    FD->>IN: ime_post::process + 焦点校验 + inject_ex
+    U->>HK: 松开右 Ctrl
+    HK->>OR: 状态机复位
+    OR->>OR: drain 120ms 尾音 → mic.end_feed
+    OR->>FD: final flush → asr_end
+    FD->>PY: 剩余尾音转写
+    OR->>OV: hide_overlay + LEVEL_FIXED 归零
+    OR->>PY: session_record → xifeng.db
+```
+
+> **历史 bug**：旧版 `wait_for_press` 内层循环一直等到热键松开才返回，
+> 导致 `mic.begin()`（feeder / 电平 / 识别）全部推迟到松手，表现为"动效松手才动、
+> 识别只在松手后发生"。现在按下即返回，组合键与松手由 `run()` 的循环处理。

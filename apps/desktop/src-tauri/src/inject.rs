@@ -253,7 +253,8 @@ mod win32 {
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -332,6 +333,14 @@ mod win32 {
     }
 
     fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+        // 右 Ctrl/Shift、Win 等扩展键必须带 EXTENDEDKEY，否则 SendInput 发出的
+        // 不是物理右 Ctrl，还会被系统立刻补一个 keyup：实测热键会话刚起来就被
+        // 判成"已松手"，流式注入前的 key_up 也抬不掉真正的修饰键。
+        let flags = if matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C) {
+            flags | KEYEVENTF_EXTENDEDKEY
+        } else {
+            flags
+        };
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -871,12 +880,17 @@ pub fn key_up(_vk: u16) {}
 pub fn test_key(vk: u16, down: bool) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
     };
     let flags = if down {
         KEYBD_EVENT_FLAGS(0)
     } else {
         KEYEVENTF_KEYUP
+    };
+    let flags = if matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C) {
+        flags | KEYEVENTF_EXTENDEDKEY
+    } else {
+        flags
     };
     let input = INPUT {
         r#type: INPUT_KEYBOARD,

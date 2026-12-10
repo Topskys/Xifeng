@@ -587,6 +587,7 @@ fn wait_for_press(
             std::thread::sleep(poll);
         }
         let t_down = Instant::now();
+        eprintln!("[voice] 检测到热键按下 vks={vks:?}");
         mic.arm();
 
         // 弹窗与开流并行：观察窗一过就 show()，不串行等 mic.start()。
@@ -620,18 +621,24 @@ fn wait_for_press(
                 combo = true;
                 break;
             }
+            // 松开是正常 PTT 的结束信号：跳出内层观察即可，下面不再因为
+            // "已松手"而作废（run() 的循环会继续 drain 尾音并收尾）。
             if !hook.pressed(vks) {
                 break;
             }
             std::thread::sleep(poll);
         }
         let (popup_shown, popup_combo) = popup.join().unwrap_or((false, true));
-        if !combo && !popup_combo && hook.pressed(vks) {
+        if !combo && !popup_combo {
             // 焦点快照在开麦/弹窗之后、注入之前取；注入前还会再次校验。
             return Some((t_down, snapshot_focus()));
         }
 
         // 组合键（或观察期内已松手）：静默作废，丢弃这段音频。
+        eprintln!(
+            "[voice] 会话作废：combo={combo} popup_combo={popup_combo} still_down={}",
+            hook.pressed(vks)
+        );
         while hook.pressed(vks) {
             std::thread::sleep(poll);
         }

@@ -7,6 +7,11 @@
 > `pnpm tauri:build` 产出 `Xifeng_0.4.0_x64-setup.exe`（47.62 MiB）。
 > 安装版实测：单一 `xifeng.exe`（无 `Xifeng-Core.exe` / `python.exe` 子进程）、
 > 内嵌解释器 3.11.15、VAD/Sherpa 就绪、设置经 `py_call bootstrap` 返回真实 `config.json`。
+> 合成键 e2e（debug 壳 `voice_test down/up`）实测完整链路：会话开始 → `transcribe_audio` →
+> 后处理 → 焦点快照校验（`snap_hwnd == now_hwnd`）→ `inject outcome=Injected`。
+> 前端 `pnpm check:transport` 四用例全过（HTTP/Tauri/错误信封/`__TAURI_INTERNALS__`）。
+> 该 e2e 暴露并修复了一个真 bug：删掉 150ms 观察窗后，`wait_for_press` 仍把正常松手
+> 当作废条件，导致会话根本到不了 `run()`；见 `4ca392f`。
 > 下文的 `❌ 未编译` 等是 2026-12-09 留档的历史审计事实，**不代表当前代码状态**。
 > 历史进度报告已归档到 `00-process/archive/`（8 份原文，原样保留，不作事实依据；
 > 逐条「已核实不实」标注见 `archive/AUDIT_NOTES.md`）。

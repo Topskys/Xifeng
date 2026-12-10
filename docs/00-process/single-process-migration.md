@@ -12,6 +12,11 @@
 > 前端 `pnpm check:transport` 四用例全过（HTTP/Tauri/错误信封/`__TAURI_INTERNALS__`）。
 > 该 e2e 暴露并修复了一个真 bug：删掉 150ms 观察窗后，`wait_for_press` 仍把正常松手
 > 当作废条件，导致会话根本到不了 `run()`；见 `4ca392f`。
+> 界面与识别修复（2026-12-10 晚）：`py_call` 把 Python 管理端点的 JSON 字符串再
+> 编码了一次，前端 `b.settings.theme` 抛错→永久卡"正在连接本地服务"（`a18ae3e`）；
+> 浮窗延后创建导致按住期间 show 失败、松手才动，`show_overlay` 已加等待重试（`fb5fd50`）；
+> `trim()` 全静音时原样返回使静音被送进 ASR 产生幻觉文字，新增 `vad.has_speech`
+> 能量硬门（`53c9004`）。流式已按用户要求关回默认 `streaming_enabled=0`。
 > 下文的 `❌ 未编译` 等是 2026-12-09 留档的历史审计事实，**不代表当前代码状态**。
 > 历史进度报告已归档到 `00-process/archive/`（8 份原文，原样保留，不作事实依据；
 > 逐条「已核实不实」标注见 `archive/AUDIT_NOTES.md`）。

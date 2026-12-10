@@ -157,6 +157,11 @@ def prepare_pcm(
         if len(pcm) == 0:
             return np.zeros(0, dtype=np.int16), timings
 
+    # trim 在"全静音"时按保守原则原样返回，不能直接送 ASR：SenseVoice 会把
+    # 静音/底噪解码成「没。」「嗯」这类幻觉（实测短静音会话注入了 2–4 个字）。
+    if not vadlib.has_speech(pcm, trim_cfg, sample_rate):
+        return np.zeros(0, dtype=np.int16), timings
+
     return pcm, timings
 
 

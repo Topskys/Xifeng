@@ -340,6 +340,45 @@ def rebuild(pcm: np.ndarray, segments: list[tuple[int, int]]) -> np.ndarray:
 
 # ---------------------------------------------------------------- 首尾静音裁剪
 
+def has_speech(
+    pcm: np.ndarray,
+    cfg: TrimConfig | None = None,
+    sample_rate: int = 16000,
+) -> bool:
+    """这段 PCM 里是否存在"值得送 ASR"的有声区。
+
+    `trim()` 在全静音时按保守原则原样返回（它在找不到有声区时不裁），
+    于是调用方会把静音送进 SenseVoice，解码出「没。」「嗯」这类幻觉。
+    这里补一道硬门：峰值低于绝对底噪、或持续有声帧不足，就判为无语音。
+
+    判据与 `TrimConfig` 同口径：peak_ratio / noise_ratio / abs_floor。
+    `noise*ratio`  capped 到 `0.9*peak`：整段一样响（音调/均匀噪声）时
+    没有安静区可比较，此时只认持续高能区，避免把白噪声当成说话。
+    """
+    cfg = cfg or TrimConfig()
+    x = np.asarray(pcm, dtype=np.int16)
+    frame = int(sample_rate * cfg.frame_ms / 1000)
+    if frame <= 0 or x.size < frame:
+        return False
+    n = x.size // frame
+    frames = x[: n * frame].reshape(n, frame).astype(np.float64)
+    rms = np.sqrt(np.mean(frames**2, axis=1))
+    peak = float(rms.max())
+    floor = float(cfg.abs_floor)
+    if peak < floor:
+        return False
+    noise = float(np.percentile(rms, 20))
+    threshold = max(
+        peak * cfg.peak_ratio,
+        min(noise * cfg.noise_ratio, peak * 0.9),
+        floor,
+    )
+    voiced = int((rms >= threshold).sum())
+    # 很短的片段（≤4 帧≈120ms）可能只有 1 帧高于"接近峰值"的门槛，
+    # 要求 3 帧会把真音节误杀；正常长度仍要求 ≥3 帧（≈90ms）。
+    return voiced >= (1 if n <= 4 else 3)
+
+
 @dataclass(frozen=True)
 class TrimConfig:
     """裁掉首尾静音的参数。

@@ -36,15 +36,16 @@
 | `00-process/review.md` | G4 | 复审清单 |
 | `00-process/sdlc.md` | — | 本项目开发流程（闸门/反馈回路/反模式） |
 | `00-process/single-process-design` | — | 单进程 PyO3 嵌入的**已采用架构**：线程模型、接口契约、O1–O12 优化项落地标注、回滚路径 |
-| `00-process/single-process-migration` | — | 单进程迁移的**权威状态/交接**：Python 侧 422 用例通过，Rust 侧收尾中（最终门禁待主会话）；审计证据与待办 |
+| `00-process/single-process-migration` | — | 单进程迁移的**权威状态/交接**：0.4.0 已全量门禁通过并静默重装验收；纠错已移除、音量改轮询；审计证据与待办 |
 | `00-process/archive/` | — | 历史归档：8 份进度 md + 3 份设计 docx（重复架构 docx 已删）；不实断言标注见 `archive/AUDIT_NOTES.md`；其中「双进程现状」均为历史口径 |
 
 ## 技术文档
 
 - `01-overview/architecture`：进程模型（单进程）、模块划分、线程模型、GIL 纪律、崩溃风险、选型理由
+- `01-overview/structure`：**源码仓库目录树 + 构建链路 + 安装目录/用户数据目录结构（Mermaid 图）**
 - `01-overview/latency-budget`：各阶段额度表与降级规则（硬约束）
 - `02-guides/quickstart`：5 分钟跑通一次语音输入（安装包 / 源码两条路）
-- `02-guides/packaging`：单进程打包目标（待验证）、安装目录 `Xifeng`、发版与检查更新
+- `02-guides/packaging`：单进程打包（0.4.0 已本机验收）、安装目录 `Xifeng`、发版与检查更新
 - `02-guides/configuration`：外置 JSON、模型准备与功能状态（旧纠错字段仅兼容保留）
 - `02-guides/rust-env`、`02-guides/tauri-env`：Rust 与 Tauri 工具链装在哪（`D:\env`）
 - `03-core-concepts/hotkey`：热键左右互斥、组合键即时中断、取消失败时怎么诊断（观察窗已删除）

@@ -11,7 +11,7 @@ import { useReloadBoot } from "@/hooks/useReloadBoot";
 import { fmtSize } from "@/lib/format";
 import type { PageProps } from "@/lib/page-props";
 
-/** 模型分类：ASR（语音识别） / llm（文本润色）。 */
+/** 模型分类：ASR（语音识别） / llm（旧纠错模型，LLM 纠错已移除，仅作列表兼容展示）。 */
 function modelKind(m: ModelInfo): "ASR" | "llm" {
   if (m.kind) return m.kind;
   const n = m.name.toLowerCase();
@@ -26,8 +26,7 @@ function modelDesc(m: ModelInfo): string {
   if (n.includes("sensevoice")) return "中英日粤韩 · 精度高速度快";
   if (n.includes("paraformer")) return "轻量流式识别";
   if (n.includes("firered")) return "更高精度中文识别";
-  if (n.includes("0.5b")) return "智能标点与口语转书面语";
-  if (n.includes("1.5b")) return "更强的润色与纠错能力";
+  if (n.includes("0.5b") || n.includes("1.5b")) return "旧纠错模型（纠错功能已移除，不再使用）";
   return "本地模型";
 }
 
@@ -47,7 +46,6 @@ export function ModelsPage({
 }: PageProps) {
   const { models } = boot;
   const asrModels = models.list.filter((m) => modelKind(m) === "ASR");
-  const llmModels = models.list.filter((m) => modelKind(m) === "llm");
 
   const [downloading, setDownloading] = useState(false);
   const [downloadJobId, setDownloadJobId] = useState<string | null>(null);
@@ -196,22 +194,6 @@ export function ModelsPage({
               </SelectTrigger>
               <SelectContent>
                 {asrModels.map((m) => (
-                  <SelectItem key={m.path} value={m.path}>{modelOptionLabel(m)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="w-28 shrink-0 text-xs text-muted-foreground">文本润色模型</span>
-            <Select
-              value={llmModels.find((m) => m.current)?.path ?? ""}
-              onValueChange={switchModel}
-            >
-              <SelectTrigger className="flex-1">
-                <SelectValue placeholder="选择文本润色模型（可选）" />
-              </SelectTrigger>
-              <SelectContent>
-                {llmModels.map((m) => (
                   <SelectItem key={m.path} value={m.path}>{modelOptionLabel(m)}</SelectItem>
                 ))}
               </SelectContent>

@@ -4,6 +4,7 @@
 
 ### Features
 
+* **correction:** 移除 LLM 纠错/改写功能，句级识别直接经 `ime-post` 后处理注入；配置页/关于页不再提供纠错开关，旧 `model_correct` / `correction_prompt` / `correction_history_limit` 仅作兼容保留、不再生效
 * **arch:** 双进程 → 单进程 PyO3 嵌入：Rust 宿主内嵌 CPython 3.11，`PythonEngine` 在 setup 阶段初始化并直接调用 `xifeng.pipeline`
 * **arch:** 运行时无 stdio NDJSON IPC、无 `Xifeng-Core.exe` sidecar；音频经 cpal → SPSC 环形缓冲 → `numpy.frombuffer` 只读视图零拷贝直传，`transcribe_audio` 接受 ndarray（不再 `.tobytes()`）
 * **hotkey:** 组合键改为即时中断的实时状态机；150ms 观察窗由用户主动删除（设计变更，非违规）

@@ -2,22 +2,25 @@
 
 Status: draft → 待 G1 批准  
 Source: `intent.md`（2026-10-28）  
-Scope: **仅 M0**。GUI / 纠错 / 模型热切换不在本文件范围内（见 §9）。
+Scope: **仅 M0**。GUI / LLM 纠错 / 模型热切换不在本文件范围内（见 §9）。
+
+> **更新（0.4.0）**：LLM 纠错/改写功能已移除。下文所有「纠错」相关条目均为
+> v0.23–0.3.0 的历史落地记录，不再代表现行能力。
 
 > **技术路线变更（2026-10-29，D6）**：M0 交付改为 **Python + PyInstaller**，
 > §3/§4 的 Rust + PyO3 目标态保留为后续可选方案；当前实现与验收以
 > `core/`、`02-guides/packaging.md` 为准。
 >
-> **后续落地（v0.23，2026-10-30）**：纠错已实现为「本地 Qwen2.5-0.5B + 守卫，默认关」
-> （`correction.py`，G32），术语表方案已下线。本文件 §1/§9 仍按 M0 当初的范围书写，
-> 现状以 `plan.md` 的 0.23 行为准。
+> **历史落地（v0.23，2026-10-30）**：纠错曾实现为「本地 Qwen2.5-0.5B + 守卫，默认关」
+> （`correction.py`，G32），术语表方案已下线；该功能已于 0.4.0 移除。
+> 本文件 §1/§9 仍按 M0 当初的范围书写，现状以 `plan.md` 的 0.23 行为准。
 >
 > **再修订（2026-11-09/13，D14/D16）**：交付形态改为 **Tauri 壳 + Python sidecar**，
 > 触发链在壳里、Python 只做推理；D6 的 PyInstaller 单产物降为"仅交付 Python 运行时"。
 > 现状以 `01-overview/architecture.md` 与 `plan.md` D14–D27 为准。
 >
 > **当前增量（2026-11-21/22，D24–D27）**：常驻麦克风可选且默认关，ITN 默认开，
-> 纠错支持可配置历史与自定义提示词，界面显示名为「溪风」。设置存外置 JSON；
+> 纠错当时支持可配置历史与自定义提示词（已于 0.4.0 移除），界面显示名为「溪风」。设置存外置 JSON；
 > 图形下载与流式输出仍未交付，详见 `02-guides/configuration.md`。
 >
 > **再修订（2026-12-10，D28 / 0.4.0）**：架构改为**单进程 PyO3 嵌入**——Rust 宿主内嵌
@@ -51,7 +54,7 @@ Scope: **仅 M0**。GUI / 纠错 / 模型热切换不在本文件范围内（见
                                   Trace 落盘 + 打印
 ```
 
-M0 **不做**：VAD 切分、停顿换行、LLM 纠错、悬浮窗、GUI。
+M0 **不做**：VAD 切分、停顿换行、LLM 纠错（后续亦已移除）、悬浮窗、GUI。
 
 ### 状态机
 
@@ -82,8 +85,8 @@ Idle ──hotkey down──▶ Recording ──hotkey up──▶ Decoding ─�
 | **M0 合计** | **≤400ms（不含未知项）** | 加 1.5s 余量充足 |
 
 强制规则：
-1. ASR 实测 >800ms 时 MUST 记录 `slow_asr=true`（M0 不降级；v0.23 起纠错默认关，
-   未实现自动跳过——需要时由用户关掉开关，见 G32）
+1. ASR 实测 >800ms 时 MUST 记录 `slow_asr=true`（M0 不降级；历史上的纠错降级规则
+   已随 0.4.0 移除纠错而失效，见 G32）
 2. 任何新增处理 MUST 在本表登记额度
 3. 首包冷启动 MUST 用 warmup 消除（1s 静音空跑一次）
 
@@ -102,7 +105,7 @@ Idle ──hotkey down──▶ Recording ──hotkey up──▶ Decoding ─�
 | `ime-service` | Rust | 主进程，串联以上 | ✅ |
 | `core/ime_infer` | Python | SenseVoice 推理 | ✅（含 mock 后端） |
 | GUI | Tauri | 统计/配置 | ❌ M3 |
-| 纠错 | Rust+Python | 本地 LLM + 守卫（默认关） | ❌ M2（Python 版已落地于 `correction.py`） |
+| 纠错 | Rust+Python | 历史 M2 方案；已于 0.4.0 移除 | ❌（曾落地于 `correction.py`） |
 
 ---
 
@@ -224,6 +227,6 @@ pub fn inject(text: &str, snap: &FocusSnapshot, cfg: &InjectConfig) -> Result<In
 | 里程碑 | 内容 |
 |---|---|
 | M1 | VAD 双阈值切分 + 无效段过滤 + 段重组 |
-| M2 | LLM 纠错 + 守卫（已落地为默认关的本地 Qwen2.5-0.5B，见 G32；L0 规则纠错未采用） |
+| M2 | LLM 纠错 + 守卫（历史方案，已于 0.4.0 移除，见 G32；L0 规则纠错未采用） |
 | M3 | Tauri GUI（统计/模型/配置/历史/关于）+ 模型下载热切换 |
 | M4 | 打包（PyInstaller onedir，含托盘/自启；已提前验证基础打包，见 `02-guides/packaging.md`） |

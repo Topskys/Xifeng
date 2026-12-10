@@ -195,21 +195,6 @@ export function ConfigPage({
               onChange={(v) => patch({ filler_level: v })}
             />
           </Row>
-          <Row
-            title="模型纠错"
-            desc={
-              boot.correction.available
-                ? "启用本地 Qwen2.5-0.5B 自动优化会有延迟+0.5–1.5s"
-                : `纠错模型缺失：把 qwen2.5-0.5b-instruct-q4_k_m.gguf 放到 ${boot.correction.dir}，重启 Xifeng 后可用`
-            }
-          >
-              <Switch
-                checked={s.model_correct}
-                disabled={!boot.correction.available}
-                onCheckedChange={(v) => patch({ model_correct: v })}
-              />
-          </Row>
-
           <Row title="浮窗音效颜色" desc="录音指示浮窗的图标底色与音柱颜色">
             <SimpleSelect
               options={sel({ red: "录音红", cyan: "电光青", green: "森林绿", white: "月光白" })}

@@ -31,8 +31,8 @@ set PYTHONPATH=D:\project\workspace\Xifeng\core;D:\project\workspace\Xifeng\core
 
 ## 交付形态（0.4.0 已本机验收）
 
-单一可执行文件：Rust 壳 + 内嵌 CPython 解释器 + `xifeng` Python 包与依赖（numpy / sherpa-onnx /
-llama.cpp 等）+ 前端资源。启动链路：
+单一可执行文件：Rust 壳 + 内嵌 CPython 解释器 + `xifeng` Python 包与依赖（numpy / sherpa-onnx
+等）+ 前端资源。启动链路：
 
 ```
 xifeng.exe（Tauri setup）
@@ -66,9 +66,9 @@ uv run python tools/core_smoke.py              # 独立 CLI 冒烟：ready→boo
 - 产物约 100MB+，已在 `.gitignore`，**绝不入库**（G24）。
 - 旧口径「`py.rs` 按 `is_sidecar` 找 `Xifeng-Core.exe`、平铺/onedir 布局必须一致」是
   **历史兼容说明**：现行 `main.rs` 不再 `mod py`，壳不找该 exe。
-- **CRT 版本覆写（G33）**：PyInstaller 可能收进旧 `MSVCP140.dll`（14.31），与 llama-cpp 的
-  14.40 工具链 DLL 混用会在冻结态 `llama_backend_init()` 崩溃。`build.py` /
-  `build_core.py` 用 `fix_msvc_runtime` 按版本号覆盖成系统新副本。**不要删这个 DLL 来修**。
+- **CRT 版本覆写（G33）**：PyInstaller 可能收进旧 `MSVCP140.dll`（14.31），与较新工具链
+  构建的 DLL 混用会在冻结态崩溃（历史触发点是已移除的纠错模型 `llama_backend_init()`）。
+  `build.py` / `build_core.py` 用 `fix_msvc_runtime` 按版本号覆盖成系统新副本。**不要删这个 DLL 来修**。
 - 旧的端到端验证 `tools/ask_boot.py <port>` 经 CDP 调 `py_call("bootstrap")` 返回
   `OK {...version...}` —— 该命令在 0.4.0 已变为 webview → Rust → `xifeng.pipeline` 的同进程派发，
   旧 `ready≈403ms` / `IPC 冒烟退出码 0` 是**双进程历史数字**，不是现行指标。
@@ -85,12 +85,12 @@ uv run python tools/core_smoke.py              # 独立 CLI 冒烟：ready→boo
 └── _internal\           ~140 MB（python311 / onnxruntime / openblas / portaudio / …）
 ```
 
-模型默认**不打进包**（ASR ≈239MB + 纠错 ≈491MB）。`--noconfirm` 会重建 `dist\Xifeng`；
+模型默认**不打进包**（ASR ≈239MB；LLM 纠错已于 0.4.0 移除）。`--noconfirm` 会重建 `dist\Xifeng`；
 用户数据不在这里（库在 `%LOCALAPPDATA%\Xifeng\xifeng.db`，见 G25）。
 
 ## 模型放哪（D15，统一根）
 
-**模型只有一个存放点**：`%LOCALAPPDATA%\Xifeng\models\{asr,vad,llm}`
+**模型只有一个存放点**：`%LOCALAPPDATA%\Xifeng\models\{asr,vad}`
 （即 `data_dir()/models`）。开发、调试、打包后的程序都从这一处读；
 仓库里**不再放模型**（原 `models/` 已移除）。`XIFENG_MODELS_DIR` 可整体换根。
 
@@ -98,13 +98,12 @@ uv run python tools/core_smoke.py              # 独立 CLI 冒烟：ready→boo
 |---|---|---|
 | ASR（目录） | `XIFENG_MODELS_DIR` | `models\asr\sensevoice-small-int8` |
 | VAD | `XIFENG_MODELS_DIR` | `models\vad\silero_vad.onnx` |
-| 纠错 LLM | `XIFENG_MODELS_DIR` | `models\llm\qwen2.5-0.5b-instruct-q4_k_m.gguf` |
 
 解析顺序：环境变量 → 统一根 → 旧布局兼容兜底（`<exe 同级>\models\…` → `<仓库根>\models\…`，
 只在已有模型时生效）。统一根的探测是**只读**的。
 
 **安装器默认不带模型**；要出离线开箱包时才把模型随资源一起放（历史入口
-`build_core.py --with-models`）。LLM 缺失不致命：配置页显示"模型缺失"，按原文注入。
+`build_core.py --with-models`）。VAD 模型缺失不致命：退化为能量裁剪，不影响识别。
 
 ## 数据与命令（打包后同样可用）
 
@@ -177,7 +176,7 @@ git tag -a v0.4.0 -m "Xifeng 0.4.0" && git push origin v0.4.0
 | 限制 | 影响 | 计划 |
 |---|---|---|
 | 打包/安装验收 | 0.4.0 已构建、复制出仓库、静默重装并单进程启动 | 2026-12-10 本机实测通过 |
-| 单进程崩溃传染 | ONNX/llama 原生段错误会带崩主进程 | `catch_unwind` + 看门狗属于后续优化，尚未实现 |
+| 单进程崩溃传染 | ONNX 原生段错误会带崩主进程 | `catch_unwind` + 看门狗属于后续优化，尚未实现 |
 | 模型外置 | 复制目录时容易漏 | 离线开箱包随资源放模型 |
 | 无代码签名 | SmartScreen 首次拦截 | 后续 |
 | `auto` 只兜底可读控件 | 控制台/游戏/自绘控件读不到文本，不自动兜底（防重复注入） | 用显式剪贴板策略 |

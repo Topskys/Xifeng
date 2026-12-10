@@ -1,7 +1,7 @@
 # Xifeng · 溪风
 
 本地语音输入法（Windows）。**按住右 Ctrl 说话，松开就出字**，文字落在当前光标处。
-识别、纠错、注入全程在本机完成——音频与文本不离开这台电脑。
+识别与注入全程在本机完成——音频与文本不离开这台电脑。
 
 0.4.0 起是**单进程**架构：Tauri/Rust 壳内通过 PyO3 内嵌 CPython 3.11，直接调用
 `xifeng.pipeline`；不再有 `Xifeng-Core.exe` sidecar，也不再有运行时 stdio NDJSON IPC。
@@ -13,7 +13,7 @@
 ┌──────────────────────────────────────────────────┐
 │ xifeng.exe（唯一进程：Tauri 2 + Rust + 内嵌 CPython）│
 │  热键状态机 → cpal 采集 → SPSC 无锁环形缓冲        │
-│  → 喂送线程 → PyO3 零拷贝 ndarray → ASR/纠错       │
+│  → 喂送线程 → PyO3 零拷贝 ndarray → ASR            │
 │  → ime-post 后处理 → 焦点校验 → SendInput 注入     │
 └───────────────┬──────────────────────────────────┘
                 ▼
@@ -52,7 +52,6 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 | **零等待浮窗** | 按下瞬间浮窗与开麦**并行**，不串行等 WASAPI 建流（冷建流实测 450–800 ms）；松手后排空尾音再关麦 |
 | **本地识别** | sherpa-onnx + SenseVoice small int8（约 239 MB），8 核 CPU 上 RTF ≈ 0.1，支持 zh/en/ja/ko/yue |
 | **ITN 可配置** | 默认开启标点与数字改写；中英混排场景可关闭，修改后重建 recognizer |
-| **可选纠错** | Qwen2.5-0.5B-Instruct（GGUF 约 491 MB）；可配最近 10 轮上下文与领域提示词（config.json 手改）；守卫拒绝删词/大改/解释性输出，**宁可漏改** |
 | **可选流式** | 开启后**说一段停顿，那段先上屏**；按 VAD 切段逐段识别注入。⚠ 准确率明显下降，见[流式代价](#流式的真实代价) |
 | **麦克风按需** | 默认不录音时**完全不占用麦克风**；可选常驻模式消除冷建流等待（代价：指示灯常亮） |
 | **可靠注入** | `SendInput` Unicode 优先，目标不吃 `WM_CHAR` 时自动回退剪贴板并**恢复原内容**；换行用 `VK_RETURN` |
@@ -73,7 +72,7 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
    - 手动放入 `%LOCALAPPDATA%\Xifeng\models\`（详见[配置与模型准备](docs/02-guides/configuration.md)）。
 4. 需要 WebView2 运行时（Windows 10/11 一般已自带）。
 
-> **VAD 与纠错模型目前需手动准备**——图形下载只覆盖 ASR。
+> **VAD 模型目前需手动准备**——图形下载只覆盖 ASR。LLM 纠错模型已随功能于 0.4.0 移除，无需准备。
 > 卸载不会删除数据目录，历史与模型都保留。
 > 0.4.0 已在本机打包并静默重装到 `D:\Program Files (x86)\Xifeng` 验收通过（单进程启动、`py_call` 通）；详见 [packaging.md](docs/02-guides/packaging.md)。
 
@@ -92,14 +91,14 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 | 单次录音上限 | 60 s，超出自动截断 |
 | 按住不足 250 ms | 判定误触，整段丢弃 |
 | 托盘图标 | 显示主界面 / 退出 |
-| 配置页 | 热键、注入策略、录音段切分、纠错、流式、ITN、常驻麦克风、主题、开机自启 |
+| 配置页 | 热键、注入策略、录音段切分、流式、ITN、常驻麦克风、主题、开机自启 |
 
 ### 设置生效时机（重要）
 
 | 类型 | 项 | 何时生效 |
 |---|---|---|
 | **构造参数** | 语言、ASR 线程数、模型目录、ITN | 保存时**立即重建** recognizer（数秒） |
-| **其余开关** | 纠错、流式、常驻麦克风、注入策略、后处理规则 | **下一次语音会话**生效（会话中段不变） |
+| **其余开关** | 流式、常驻麦克风、注入策略、后处理规则 | **下一次语音会话**生效（会话中段不变） |
 
 ---
 
@@ -112,16 +111,13 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 {
   "language": "zh",
   "use_itn": "1",
-  "model_correct": "0",
-  "correction_history_limit": "10",
-  "correction_prompt": "项目名写作 Xifeng；技术术语保留英文原文。",
   "store_text": "1",
   "streaming_enabled": "0",
   "resident_mic": "0",
   "schema_version": 2,
   "models": {
-    "current": { "asr": "…\\models\\asr\\sensevoice-small-int8", "llm": "…\\qwen2.5-0.5b-instruct-q4_k_m.gguf" },
-    "list": [ { "path": "…", "kind": "ASR" }, { "path": "…", "kind": "llm" } ]
+    "current": { "asr": "…\\models\\asr\\sensevoice-small-int8" },
+    "list": [ { "path": "…", "kind": "ASR" } ]
   }
 }
 ```
@@ -136,7 +132,7 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 
 | 进程 | 实现 | 职责 |
 |---|---|---|
-| `xifeng.exe`（唯一） | Tauri 2 + Rust + PyO3 内嵌 CPython 3.11 | 热键实时状态机（按下即开麦、组合键即时中断）、cpal 采集与 drain、`ime-post` 后处理、`SendInput` 注入、浮窗、托盘、自启；ASR/VAD/纠错经同进程 FFI 调用 `xifeng.pipeline` |
+| `xifeng.exe`（唯一） | Tauri 2 + Rust + PyO3 内嵌 CPython 3.11 | 热键实时状态机（按下即开麦、组合键即时中断）、cpal 采集与 drain、`ime-post` 后处理、`SendInput` 注入、浮窗、托盘、自启；ASR/VAD 经同进程 FFI 调用 `xifeng.pipeline` |
 
 **没有第二个进程**：`Xifeng-Core.exe` sidecar 与 stdio NDJSON IPC 已退出运行时。
 `core/xifeng/ipc.py` / `asr_runtime.py` / CLI `--ipc` 及相关 pytest 仍在，只是**测试/CLI 兼容路径**。
@@ -153,8 +149,7 @@ flowchart LR
     R --> T["喂送线程<br/>下混+重采样 16k"]
     T -->|"np.frombuffer 只读视图"| P["PythonEngine.transcribe<br/>xifeng.pipeline.transcribe_audio"]
     P -->|原始文本| Q["ime-post<br/>幻觉/语气词/归一化"]
-    Q --> C["可选 Qwen 纠错<br/>G32 守卫"]
-    C --> I["焦点校验 + SendInput 注入<br/>剪贴板兜底"]
+    Q --> I["焦点校验 + SendInput 注入<br/>剪贴板兜底"]
     I --> D[("xifeng.db<br/>历史/统计")]
     E["py_call（Tauri 命令）<br/>spawn_blocking → pipeline 方法"] -.->|管理接口| P
 ```
@@ -172,12 +167,11 @@ Tauri 主线程   ─ 事件循环（窗口、命令）
 spawn_blocking ─ 管理接口（py_call）/ on_utterance；持 GIL 调用 Python
 ────────────────────────────────────────────────
 onnxruntime 池  ─ ASR 解码（num_threads=8，C 扩展内部释放 GIL）
-llama.cpp 池    ─ 纠错推理（n_threads=8）
 ```
 
 **硬约束塑造了这个形态**：音频回调里禁止 IO/加锁/推理/Python，所以所有重活都被赶到回调之外的线程；
 环形缓冲用原子游标实现 SPSC，满了就丢新样本并计数。GIL 由 `Python::with_gil` 持有，
-真正让出的范围由 numpy / sherpa-onnx / llama.cpp 自己释放；禁止 `allow_threads(with_gil(...))`。
+真正让出的范围由 numpy / sherpa-onnx 自己释放；禁止 `allow_threads(with_gil(...))`。
 
 > **崩溃风险**：单进程共享地址空间，原生段错误仍会带崩主进程。`catch_unwind`/看门狗属于
 > 后续优化，尚未实现。
@@ -242,8 +236,7 @@ ASR 后端，继续调这几个常量是徒劳。详见 [G47](docs/05-gotchas.md
 ├── xifeng.log                      # 只记长度与 outcome，不记识别全文
 └── models\
     ├── asr\sensevoice-small-int8\  # model.int8.onnx + tokens.txt（必需，约 239 MB）
-    ├── vad\silero_vad.onnx         # 可选，仅「录音段切分」需要
-    └── llm\qwen2.5-0.5b-instruct-q4_k_m.gguf   # 可选，仅纠错需要
+    └── vad\silero_vad.onnx         # 可选，仅「录音段切分」需要
 ```
 
 - 音频**从不落盘**，只在内存环形缓冲里；识别文本可用 `store_text=0` 拒绝入库。
@@ -315,7 +308,7 @@ Xifeng/
 │   └── src-tauri/       # Rust 壳：hotkey / voice / inject / python_engine / commands / ui / tray
 │       └── src/py.rs    # 遗留 stdio NDJSON 桥，未接入 main.rs，非运行时
 ├── core/                # Python 核（uv 项目）
-│   ├── xifeng/          # pipeline / bridge / asr / correction / vad / postprocess / ipc / config
+│   ├── xifeng/          # pipeline / bridge / asr / vad / postprocess / ipc / config
 │   ├── tests/           # pytest 422 个
 │   └── packaging/       # build.py（独立 Python 包）/ build_core.py（遗留 core 资源脚本）
 ├── crates/              # ime-post / ime-vad / ime-py（PyO3 扩展）
@@ -330,7 +323,7 @@ Xifeng/
 | 改延迟相关代码（**必读**） | [`docs/01-overview/latency-budget.md`](docs/01-overview/latency-budget.md) |
 | 改注入/音频/后处理（**必读**） | [`docs/05-gotchas.md`](docs/05-gotchas.md) |
 | 理解进程与线程划分 | [`docs/01-overview/architecture.md`](docs/01-overview/architecture.md) |
-| 配置项、纠错、模型准备 | [`docs/02-guides/configuration.md`](docs/02-guides/configuration.md) |
+| 配置项、模型准备 | [`docs/02-guides/configuration.md`](docs/02-guides/configuration.md) |
 | 改壳与 Python 的接口 | [`docs/03-core-concepts/ipc-contract.md`](docs/03-core-concepts/ipc-contract.md) |
 | 打包与交付 | [`docs/02-guides/packaging.md`](docs/02-guides/packaging.md) |
 | 单进程迁移状态 | [`docs/00-process/single-process-migration.md`](docs/00-process/single-process-migration.md) |
@@ -340,13 +333,11 @@ Xifeng/
 ## 已知限制
 
 - 仅 Windows；安装包未签名，首次运行会被 SmartScreen 提示。
-- **纠错**开启后延迟随文本长度与历史上下文增加（带 10 轮历史实测可达约 8 s），
-  不承诺仍满足 P95 ≤ 1500 ms。
 - **流式**开启后识别准确率明显下降（CER 17.4% → 38.7%），默认关闭；
   逐字流式上屏不支持（SenseVoice 是 offline recognizer）。
 - 提权窗口（以管理员运行的程序）无法注入，界面显式提示而非静默失败。
 - 终端/游戏等不吃 `WM_CHAR` 的目标需改用剪贴板注入（`auto` 只对可读文本的控件兜底）。
-- 图形下载目前只覆盖 ASR 模型，VAD / 纠错 LLM 需手动准备。
+- 图形下载目前只覆盖 ASR 模型，VAD 需手动准备；LLM 纠错已于 0.4.0 移除。
 - 模型不随安装包分发，首次使用需要联网下载。
 - 单进程下原生段错误仍会带崩主进程；崩溃隔离属于后续优化，尚未实现。
 - 0.4.0 打包与安装验收待主会话验证。
@@ -356,5 +347,5 @@ Xifeng/
 ## 致谢
 
 [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)、
-[Silero VAD](https://github.com/snakers4/silero-vad)、[llama.cpp](https://github.com/ggerganov/llama.cpp)、
+[Silero VAD](https://github.com/snakers4/silero-vad)、
 [Tauri](https://tauri.app/)、[cpal](https://github.com/RustAudio/cpal)。

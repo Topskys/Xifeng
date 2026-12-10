@@ -2,7 +2,7 @@
 
 M0 的串联顺序与 spec.md §1 状态机一致，不做的部分刻意留空：
 - 无 VAD（默认 use_vad=False，对应偏离 D2）
-- 纠错默认关（可选本地模型，见 correction.py / G32）
+- LLM 纠错/改写已移除（0.4.0）：correct_text 恒等返回原文，旧 config 键仅兼容保留
 - 无 GUI（M3）
 
 设计约束：
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, bridge, config, correction, inject as inject_mod, paths, postprocess, settings
+from . import asr, bridge, config, inject as inject_mod, paths, postprocess, settings
 from . import vad as vadlib
 from .trace import Outcome, Trace, TraceSink
 
@@ -35,7 +35,7 @@ class PipelineConfig:
     restore_focus: bool = False
     post: postprocess.PostConfig = field(default_factory=postprocess.PostConfig)
     vad: vadlib.VadConfig = field(default_factory=vadlib.VadConfig)
-    # 本地模型纠错（Qwen2.5-0.5B）。默认关：开启后每句 +0.5–1.5s（G32）
+    # 兼容保留：LLM 纠错已移除（0.4.0），该键不再生效
     model_correct: bool = False
     # 首尾静音裁剪：治"按住不说话/说完还按着"导致的幻觉与额外 ASR 耗时
     trim_silence: bool = True
@@ -46,8 +46,8 @@ class PipelineConfig:
     # ASR 推理线程数与模型下载源（GUI 配置页同步）
     asr_threads: int = asr.DEFAULT_THREADS
     download_source: str = "modelscope"
-    # 本地纠错上下文：config.json 可改最近 N 轮与自定义领域提示
-    correction_history_limit: int = correction.DEFAULT_HISTORY_LIMIT
+    # 兼容保留：旧 config 键，LLM 纠错移除后不再生效
+    correction_history_limit: int = 10
     correction_prompt: str = ""
 @dataclass
 class Result:
@@ -206,19 +206,8 @@ class Pipeline:
         asr.warmup()
         # 正则编译、字符串表等一次性开销也必须在 warmup 里付掉
         postprocess.process("嗯，预热一次。", self.cfg.post)
-        if self.cfg.model_correct:
-            if correction.load(threads=threads):
-                ms = correction.warmup()
-                print(f"[correct] {correction.describe()} 已热身（{ms}ms）", flush=True)
-            else:
-                # 模型缺失/加载失败只警告一次，之后按原文注入，绝不逐句重试
-                print(
-                    f"[correct] 警告：模型纠错不可用：{correction.last_error()}"
-                    "（本次关闭纠错，按清理后的原文注入）",
-                    flush=True,
-                )
-                self.cfg.model_correct = False
-                # VAD 模型常驻（G8 同理：禁止按次加载）；缺失则回退能量法
+        # LLM 纠错/改写已移除（0.4.0）：不再加载 Qwen，也不再 warmup 纠错模型
+        # VAD 模型常驻（G8 同理：禁止按次加载）；缺失则回退能量法
         self._vad = vadlib.load_vad()
         if self._vad is not None:
             print("[vad] Silero 已加载（双阈值滞回切分）", flush=True)
@@ -271,28 +260,10 @@ class Pipeline:
         trace.ms_asr = int((time.perf_counter() - t0) * 1000)
         raw = str(res.get("text", ""))
 
-        # --- 文本清理
+        # --- 文本清理（LLM 纠错/改写已移除：不再有模型调用与守卫路径）
         t1 = time.perf_counter()
         cleaned = postprocess.process(raw, cfg.post)
-        cleaned_stage = cleaned or ""      # 三级对照的中间级（纠错前）
-
-        # --- 本地模型纠错（可选；守卫拒绝就保持原文，G32）
-        if cleaned is not None and cfg.model_correct:
-            t_c = time.perf_counter()
-            history: list[str] = []
-            provider = self.history_provider
-            if provider is not None and cfg.correction_history_limit > 0:
-                try:
-                    history = provider.correction_history(cfg.correction_history_limit)
-                except Exception:  # noqa: BLE001 - 历史不可用不能拦住本次输入
-                    history = []
-            fix = correction.correct(
-                cleaned, history=history, custom_prompt=cfg.correction_prompt
-            )
-            trace.ms_correct = max(0, int((time.perf_counter() - t_c) * 1000))
-            if fix.applied:
-                cleaned = postprocess.normalize(fix.text, cfg.post)
-                trace.fixes = fix.fixes
+        cleaned_stage = cleaned or ""      # 兼容旧字段：清理后的文本（原"纠错前"中间级）
         if cleaned is not None:
             cleaned = postprocess.final_check(cleaned)
 
@@ -371,15 +342,15 @@ class Pipeline:
 # 上面保留的 Pipeline / prepare_pcm / record_* 是 IPC 与 CLI 的运行时契约
 # （D16 的流式修复依赖 prepare_pcm），不能删。下面才是单进程的新入口：
 # - 模型常驻：initialize 只加载一次 + warmup；推理线程绝不按次加载模型
-# - 推理线程由 Rust 的 spawn_blocking 提供；这里用同一把锁串住加载/ASR/纠错
-# - 文本后处理归 Rust（ime-post），Python 只出 ASR 原文 / 过守卫的纠错文本
+# - 推理线程由 Rust 的 spawn_blocking 提供；这里用同一把锁串住加载/ASR
+# - 文本后处理归 Rust（ime-post），Python 只出 ASR 原文；LLM 纠错已移除（0.4.0）
 # - 日志只记长度/耗时/outcome，禁止记录识别文本全文
 # - 设置单一真源是 config.json（settings/config），本文件不硬编码
 # - py_call（main.rs:96）把返回值 extract::<String>() 当 JSON 解析，
 #   所以所有管理接口都返回 **JSON 字符串**，不是 dict
 #
 # 设计文档（接口清单）的五个主接口：
-#   initialize / transcribe_audio / correct_text / get_engine_status / update_config
+#   initialize / transcribe_audio / correct_text（恒等 no-op）/ get_engine_status / update_config
 # 进度报告中的 status_json / get_settings_json / session_record / shutdown 保留为
 # 兼容别名，Rust 侧按设计文档调用即可。
 
@@ -415,18 +386,6 @@ def _vad_model_path(root: Path) -> Path:
         if cand.is_file():
             return cand
     return paths.vad_model_path()
-
-
-def _llm_model_path(root: Path) -> Path | None:
-    for cand in (
-        root / "qwen" / correction.MODEL_FILENAME,
-        root / "llm" / correction.MODEL_FILENAME,
-        root / correction.MODEL_FILENAME,
-    ):
-        if cand.is_file():
-            return cand
-    candidate = correction.model_path()
-    return candidate if candidate.is_file() else None
 
 
 def _coerce_pcm(pcm: object) -> np.ndarray:
@@ -471,14 +430,13 @@ class _Engine:
         self.threads = asr.DEFAULT_THREADS
         self.use_itn = asr.DEFAULT_USE_ITN
         self.trim_silence = True
-        self.model_correct = False
+        self.model_correct = False   # 已忽略：兼容旧 config 的字段，不再触发任何模型加载
         self.store_text = True
-        self.correction_history_limit = correction.DEFAULT_HISTORY_LIMIT
-        self.correction_prompt = ""
+        self.correction_history_limit = 10   # 已忽略：仅兼容保留
+        self.correction_prompt = ""          # 已忽略：仅兼容保留
         self._lock = threading.RLock()
         self._vad: vadlib.SileroVad | None = None
         self._store: object | None = None
-        self._correct_ready = False
         self._init_error = ""
 
     # ------------------------------------------------------------ 设置（单一真源 config.json）
@@ -508,10 +466,11 @@ class _Engine:
         self.language, self.threads, self.use_itn = lang, threads, use_itn
         self.model_dir = new_dir
         self.trim_silence = bool(s.trim_silence)
+        # 以下三项兼容保留：LLM 纠错已移除（0.4.0），config 键值不再生效
         self.model_correct = bool(s.model_correct)
         self.store_text = bool(s.store_text)
         self.correction_history_limit = int(s.correction_history_limit)
-        self.correction_prompt = str(s.correction_prompt or "")[: correction.MAX_PROMPT_CHARS]
+        self.correction_prompt = str(s.correction_prompt or "")[:2000]
         if changed and asr.backend() not in ("", "unloaded"):
             self._reload_asr()
         return changed
@@ -557,17 +516,7 @@ class _Engine:
             asr.warmup()                        # 一次，常驻；禁止按次加载
             self._vad = vadlib.load_vad(_vad_model_path(root))
             _log("VAD 已加载" if self._vad is not None else "VAD 模型缺失，回退能量法")
-            if self.model_correct:
-                llm = _llm_model_path(root)
-                if llm is not None:
-                    self._correct_ready = bool(correction.load(str(llm), threads=self.threads))
-                    if self._correct_ready:
-                        correction.warmup()
-                    else:
-                        _log(f"纠错模型不可用：{correction.last_error()}")
-                else:
-                    self.model_correct = False
-                    _log("纠错模型缺失，本次关闭纠错")
+            # LLM 纠错/改写已移除（0.4.0）：initialize 不再加载 Qwen，也不再 warmup
             # D21：数据库 MUST 在 %LOCALAPPDATA%\Xifeng，绝不在 model_dir 下
             from .store import Store
 
@@ -576,7 +525,7 @@ class _Engine:
             self._init_error = ""
             _log(
                 f"初始化完成 backend={asr.backend()} language={self.language} "
-                f"threads={self.threads} correct={self.model_correct}"
+                f"threads={self.threads}"
             )
 
     def shutdown(self) -> None:
@@ -588,8 +537,6 @@ class _Engine:
                 self._vad = None
             if getattr(vadlib, "_SILERO", None) is not None:
                 vadlib._SILERO = None  # noqa: SLF001 - 同包内释放常驻实例
-            correction.close()
-            self._correct_ready = False
             if self._store is not None:
                 try:
                     self._store.close()  # type: ignore[attr-defined]
@@ -640,38 +587,10 @@ class _Engine:
         return text
 
     def correct_text(self, raw: str) -> str:
-        if not self.ready:
-            raise RuntimeError("engine not initialized")
-        if not isinstance(raw, str):
-            raise ValueError("correct_text.raw 必须是字符串")
-        if not raw.strip() or not self.model_correct:
-            return raw
-        with self._lock:
-            if not correction.loaded():
-                return raw            # 加载失败是粘性的，绝不逐句重试
-            history: list[str] = []
-            if (
-                self._store is not None
-                and self.store_text
-                and self.correction_history_limit > 0
-            ):
-                try:
-                    history = self._store.correction_history(  # type: ignore[attr-defined]
-                        self.correction_history_limit
-                    )
-                except Exception as exc:  # noqa: BLE001 - 历史不可用不能拦住纠错
-                    _log(f"纠错历史读取失败：{type(exc).__name__}")
-            result = correction.correct(
-                raw, history=history, custom_prompt=self.correction_prompt
-            )
-        # G32：守卫在 correction.correct 内部；applied=False 一律回原文
-        if result.applied:
-            _log(
-                f"correct 采纳 in={len(raw)} out={len(result.text)} "
-                f"fixes={result.fixes} ms={result.ms}"
-            )
-            return result.text
-        _log(f"correct 拒绝 reason={result.reason} in={len(raw)} ms={result.ms}")
+        """已移除（0.4.0）：恒等返回原文，兼容旧调用方。
+
+        不加载 Qwen、不调用 correction.correct、不读历史/自定义提示词。
+        """
         return raw
 
     # ------------------------------------------------------------ 状态 / 设置 / 记账
@@ -684,7 +603,7 @@ class _Engine:
             "asr_backend": cfg.get("backend", ""),
             "asr_loaded": bool(cfg.get("backend") not in ("", "unloaded")),
             "vad": bool(self._vad is not None),
-            "corrector": bool(correction.loaded()),
+            "corrector": False,   # 已移除（0.4.0）：保留字段兼容前端
             "model_correct": bool(self.model_correct),
             "store": bool(self._store is not None),
             "language": self.language,
@@ -704,6 +623,9 @@ class _Engine:
             "threads": self.threads,
             "use_itn": self.use_itn,
         })
+        # 兼容保留 model_correct / correction_prompt / correction_history_limit：
+        # LLM 纠错已移除（0.4.0），这些键仍原样返回给旧前端，但不再生效。
+        data["correction_removed"] = True
         return _json(data)
 
     def update_config(self, config_json: str | dict) -> str:
@@ -886,6 +808,7 @@ def transcribe_audio(pcm: np.ndarray, sample_rate: int) -> str:
 
 
 def correct_text(raw: str) -> str:
+    """已移除（0.4.0）：恒等返回原文，兼容旧调用方；不加载模型、不改文本。"""
     return _pipeline.correct_text(raw)
 
 

@@ -1,7 +1,8 @@
 """PyO3 顶层接口契约探针。
 
 不需要真实模型：用桩验证 Rust 直接 import 的函数全部可调用、返回类型正确、
-语言显式传递、DB 落在 %LOCALAPPDATA%、纠错过守卫、日志不记录识别文本。
+语言显式传递、DB 落在 %LOCALAPPDATA%、LLM 纠错已移除（correct_text 恒等且不加载模型）、
+日志不记录识别文本。
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def engine_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN20
         encoding="utf-8",
     )
 
-    calls: dict[str, object] = {"load_kwargs": [], "asr_input": [], "correct_mode": "reject"}
+    calls: dict[str, object] = {"load_kwargs": [], "asr_input": [], "correction_calls": []}
     state = {"backend": ""}
 
     def fake_load(**kwargs):  # noqa: ANN001, ANN202
@@ -63,13 +64,6 @@ def engine_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN20
         assert isinstance(pcm, np.ndarray), "必须直传 ndarray，不许 .tobytes() 复制"
         return {"text": "测试 文本", "lang": "en", "rtf": 0.0, "ms": 1}
 
-    def fake_correct(text, **_kwargs):  # noqa: ANN001, ANN202
-        if calls["correct_mode"] == "reject":
-            return correction.CorrectionResult(text=text, reason="drop")
-        return correction.CorrectionResult(
-            text="测试 文本修正", applied=True, reason="ok", fixes=1, ms=1
-        )
-
     monkeypatch.setattr(asr, "load", fake_load)
     monkeypatch.setattr(asr, "warmup", lambda: None)
     monkeypatch.setattr(asr, "transcribe", fake_transcribe)
@@ -79,15 +73,18 @@ def engine_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN20
         "backend": state["backend"], "language": "en", "use_itn": False, "model_dir": ""
     })
     monkeypatch.setattr(vadlib, "load_vad", lambda *_a, **_k: _VadStub())
-    llm = models / "qwen" / correction.MODEL_FILENAME
-    llm.parent.mkdir(parents=True, exist_ok=True)
-    llm.write_bytes(b"stub")
-    monkeypatch.setattr(pipeline, "_llm_model_path", lambda _root: llm)
-    monkeypatch.setattr(correction, "load", lambda *_a, **_k: True)
-    monkeypatch.setattr(correction, "loaded", lambda: True)
-    monkeypatch.setattr(correction, "warmup", lambda: 1)
-    monkeypatch.setattr(correction, "correct", fake_correct)
-    monkeypatch.setattr(correction, "close", lambda: None)
+
+    # LLM 纠错已移除（0.4.0）：任何加载/调用纠错模型的尝试都记为失败。
+    # 注意 webgui.bootstrap 仍用 correction.available()/model_path() 报告模型目录，
+    # 那两项是纯查询，不在禁用之列。
+    def forbidden(name: str):  # noqa: ANN001, ANN202
+        def _forbid(*_a, **_k):  # noqa: ANN001, ANN202
+            calls["correction_calls"].append(name)  # type: ignore[union-attr]
+            raise AssertionError(f"LLM 纠错已移除，不应调用 correction.{name}")
+        return _forbid
+
+    for _name in ("load", "loaded", "warmup", "correct", "close"):
+        monkeypatch.setattr(correction, _name, forbidden(_name))
 
     yield calls  # type: ignore[misc]
 
@@ -104,14 +101,17 @@ def test_initialize_status_and_settings(engine_stub: dict, capsys: pytest.Captur
     st = json.loads(pipeline.status_json())
     assert st["ready"] is True
     assert st["language"] == "en"
-    assert st["corrector"] is True
+    assert st["corrector"] is False   # LLM 纠错已移除（0.4.0）：恒为 false
     assert st["vad"] is True
+    # config 里 model_correct=true 仍兼容保留，但绝不触发模型加载
+    assert engine_stub["correction_calls"] == []
     assert json.loads(pipeline.get_engine_status()) == st
 
     cfg = json.loads(pipeline.get_settings_json())
     assert cfg["language"] == "en"
     assert cfg["threads"] == 2
-    assert cfg["model_correct"] is True
+    assert cfg["model_correct"] is True       # 兼容旧 config 的键，仍原样返回
+    assert cfg["correction_removed"] is True  # 明确标注该键已忽略
 
     # 日志禁止记录识别文本全文（此时还没文本，后面再查一次）
     assert "测试 文本" not in capsys.readouterr().err
@@ -127,11 +127,13 @@ def test_transcribe_audio_accepts_ndarray_and_bytes(engine_stub: dict) -> None: 
     assert pipeline.transcribe_audio(raw, 16000) == "测试 文本"
 
 
-def test_correct_text_passes_guard(engine_stub: dict) -> None:  # noqa: ANN001
+def test_correct_text_is_identity_noop(engine_stub: dict) -> None:  # noqa: ANN001
+    """LLM 纠错已移除：恒等返回原文，既不加载模型也不调用 correction.correct。"""
     pipeline.initialize("models")
-    assert pipeline.correct_text("帮我把文件提交") == "帮我把文件提交"  # 守卫拒绝
-    engine_stub["correct_mode"] = "accept"
-    assert pipeline.correct_text("帮我把文件提交") == "测试 文本修正"
+    for raw in ("帮我把文件提交", "", "  voice i e  ", "测试 文本修正"):
+        assert pipeline.correct_text(raw) == raw
+    # 连 untypical 的调用路径也不得触碰纠错模型（桩一旦被调用会直接抛错）
+    assert engine_stub["correction_calls"] == []
 
 
 def test_session_record_returns_dict_and_no_text_in_logs(

@@ -1,3 +1,4 @@
+# 纠错功能已在 0.4.0 移除：本文件为历史归档，保留原文；文中 correction 相关代码不再代表现行能力。
 import sys
 sys.path.insert(0, r'D:\project\workspace\Xifeng\core')
 

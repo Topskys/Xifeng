@@ -88,9 +88,9 @@ def test_ids_increase() -> None:
     assert b.trace.id == a.trace.id + 1
 
 
-# ---------------------------------------------------------------- 模型纠错（默认关）
+# ---------------------------------------------------------------- LLM 纠错已移除（0.4.0）
 
-def test_correction_off_by_default(monkeypatch) -> None:  # noqa: ANN001
+def test_no_correction_off_by_default(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setenv("XIFENG_MOCK_TEXT", "用 voice i e 打字")
     pipe = Pipeline(PipelineConfig(do_inject=False))
     r = pipe.process_pcm(_pcm())
@@ -99,35 +99,37 @@ def test_correction_off_by_default(monkeypatch) -> None:  # noqa: ANN001
     assert r.trace.ms_correct == 0
 
 
-def test_correction_applied_and_counted(monkeypatch) -> None:  # noqa: ANN001
+def test_legacy_model_correct_flag_never_calls_model(monkeypatch) -> None:  # noqa: ANN001
+    """model_correct=True 仅兼容保留：不调用模型，文本逐字保持 ASR 清理结果。"""
     from xifeng import correction
 
     monkeypatch.setenv("XIFENG_MOCK_TEXT", "这个会议机要发给我")
-    monkeypatch.setattr(
-        correction,
-        "correct",
-        lambda text, **_kw: correction.CorrectionResult(
-            text="这个会议纪要发给我", applied=True, reason="ok", fixes=1, ms=7
-        ),
-    )
+    called: list[bool] = []
+
+    def forbidden(*_a, **_k):  # noqa: ANN001, ANN202
+        called.append(True)
+        raise AssertionError("LLM 纠错已移除，不应调用 correction.correct")
+
+    monkeypatch.setattr(correction, "correct", forbidden)
     pipe = Pipeline(PipelineConfig(do_inject=False, model_correct=True))
     r = pipe.process_pcm(_pcm())
-    assert r.text == "这个会议纪要发给我"
-    assert r.trace.fixes == 1
-    assert r.cleaned == "这个会议机要发给我"   # 中间级保留纠错前文本
+    assert r.text == "这个会议机要发给我"
+    assert r.trace.fixes == 0
+    assert r.trace.ms_correct == 0
+    assert called == []
 
 
-def test_correction_rejection_keeps_original(monkeypatch) -> None:  # noqa: ANN001
-    """守卫拒绝时必须原样注入 —— 宁可漏改，不能把用户说的话改坏（G32）。"""
-    from xifeng import correction
+def test_correction_history_and_prompt_are_not_read(monkeypatch) -> None:  # noqa: ANN001
+    """不再读历史/自定义提示词：provider 即便会抛错也不影响链路。"""
+    class BoomProvider:
+        def correction_history(self, *_a, **_k):  # noqa: ANN001, ANN202
+            raise AssertionError("LLM 纠错已移除，不应读历史")
 
     monkeypatch.setenv("XIFENG_MOCK_TEXT", "帮我把 voice i e 的 read me 提交")
-    monkeypatch.setattr(
-        correction,
-        "correct",
-        lambda text, **_kw: correction.CorrectionResult(text=text, applied=False, reason="drop-start"),
+    pipe = Pipeline(
+        PipelineConfig(do_inject=False, model_correct=True, correction_prompt="术语统一为 Xifeng"),
+        history_provider=BoomProvider(),
     )
-    pipe = Pipeline(PipelineConfig(do_inject=False, model_correct=True))
     r = pipe.process_pcm(_pcm())
     assert r.text == "帮我把 voice i e 的 read me 提交"
     assert r.trace.fixes == 0

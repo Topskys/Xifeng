@@ -21,20 +21,20 @@
 | `outcome` | enum | `Injected` / `Cancelled` / `Dropped` / `Failed` | 见下 |
 | `ms_asr` | int | ASR 调用耗时 | 含 Python 边界开销 |
 | `ms_vad` | int | Silero VAD 前向耗时（仅 `use_vad=True`；PTT 能量裁剪记在 `ms_trim`） | M1 起 |
-| `ms_post` | int | 文本清理（+纠错）耗时 | 纠错单独记 `ms_correct` |
-| `ms_correct` | int | 模型纠错耗时（`model_correct=True` 时） | 默认 0；守卫拒绝也照记 |
+| `ms_post` | int | 文本清理（`ime-post`）耗时 | — |
+| `ms_correct` | int | `@deprecated` 旧模型纠错耗时 | 0.4.0 纠错移除后恒为 0，仅兼容旧 Trace |
 | `ms_inject` | int | 注入耗时 | 含块间 5ms 间隔 |
 | `e2e_ms` | int | 热键松开 → 注入完成 | **SLO 依据** |
 | `chars` | int | 注入字符数 | **禁止**记录文本本身 |
-| `fixes` | int | 纠错采纳的修改处数 | 只有数字；默认 0（纠错关闭） |
+| `fixes` | int | `@deprecated` 旧纠错采纳的修改处数 | 0.4.0 纠错移除后恒为 0，仅兼容旧 Trace |
 | `speech_ms` | int | 输入音频时长 | 用于算 RTF |
 | `truncated` | bool | 是否因 60s 上限被截断 | M0 未启用 |
 | `dropped_segments` | int | 被 VAD 丢弃的段数 | M0 恒 0 |
 | `injection_strategy` | string | `unicode` / `clipboard` / `none` | 记录**实际**用过的策略：`auto` 兜底成功时写 `clipboard`；`none` = dry-run，未真的发键 |
 | `error` | string | 失败原因（≤120 字符） | 空串表示无错误 |
 
-> `ms_correct` 只出现在 Trace / JSONL；SQLite `history` 表把纠错时间并入 `ms_post`
-> （schema v3 没有该列，避免为统计再升一次版本）。
+> `ms_correct` / `fixes` 是已废弃的兼容字段：0.4.0 起 LLM 纠错移除，二者恒为 0，
+> 不再参与统计。SQLite `history` 表从未为该字段单列。
 
 ## outcome 语义
 
@@ -82,8 +82,8 @@ CER = 编辑距离(参考文本, 识别文本) / len(参考文本)
 | CER | 判定 | 处理 |
 |---|---|---|
 | ≤ 5% | 合格 | — |
-| 5%–15% | 可接受 | 记录错例，评估是否进 M2 纠错 |
-| > 15% | 有问题 | 先查采集链路（电平/设备/噪声），再谈纠错 |
+| 5%–15% | 可接受 | 记录错例，跟踪具体识别问题 |
+| > 15% | 有问题 | 先查采集链路（电平/设备/噪声），再查 ASR/配置 |
 
 约束：
 
@@ -120,53 +120,15 @@ CER = 编辑距离(参考文本, 识别文本) / len(参考文本)
 > 所以 22.0% **不是纯识别错误率**。真正需要单独跟踪的是句3 的英文退化；
 > 默认开启是 D25 的用户选择，不能把这项指标写成"开启后准确率提升"。
 
-### 纠错效果（v0.23：本地小模型，默认关）
+### 纠错效果（已移除）
 
-`quality_check.py` 默认量**注入前的最终文本**（清理 → 归一化），`--no-refine` 才只看
-ASR 原始输出，`--correct` 才把模型纠错计入（与运行时默认一致）：
-
-| 配置 | 平均 CER | 完全正确 | 备注 |
-|---|---|---|---|
-| ASR 原始输出（`--no-refine`） | 3.3% | 3/5 | 句3 4.5%、句5 11.8% |
-| 清理 + 归一化（`--refine`，默认） | ~3.3% | 3/5 | 规则层下线后回到基线，见下 |
-| + 模型纠错（`--correct`） | 取决于守卫放行率 | — | 模型输出不稳定，**不承诺**固定收益 |
-
-原位规则层（术语表 + 复读折叠）在 2026-10-29 曾把 CER 压到 0.0%（5/5），
-但它的代价是"每加一条规则都可能误伤"，且换一种错法就失效；v0.23 起整体下线，
-改由本地 Qwen2.5-0.5B 承担（`correction.py`，G32）。
-
-模型侧实测（8 线程，热身后）：
-
-| 输入 | 模型输出 | 守卫裁决 |
-|---|---|---|
-| `这个会议机要发给我` | `这个会议纪要发给我。` | ✅ 采纳（同音字） |
-| `请把 red me 文件发给张三` | `请把 README 文件发给张三` | ✅ 采纳（专有名词） |
-| `帮我把 voice i e 的 read me 提交` | `把Xifeng的README提交` | ❌ `drop-start`（吞掉"帮我"） |
-| `今天的会推迟到下午三点` | `今天的会推迟到下午三点二十。` | ❌ `edge-add`（句尾续写） |
-| `这个会议机要发给我` | 原样 / 补句号 | ❌ `same` / `punct-only` |
-
-**所以纠错默认关**：0.5B 的输出不稳定（同 prompt 多次结果不同，`temperature=0` 也不保证），
-守卫只能保证"不改坏"，不能保证"改对"。开启后每句 +0.35–1.5s，可能破 P95。
-
-剩余错例（规则层下线后仍存在，作为模型纠错的回归样本）：
-
-| 句 | 参考 → 识别 | 性质 | 处理 |
-|---|---|---|---|
-| 3 | `Xifeng` → `voice i e`、`README` → `read me` | 中英混排的英文词被拆成音节，属模型能力边界 | 模型纠错（开启时） |
-| 5 | `就提交` → `就交就提交` | 复读式重复插入（偶发，每次形态可能不同） | 模型纠错（开启时）；守卫允许 ≤3 字折叠 |
-
-> 采集链路无问题：句1/2/4 在正确配置下 CER = 0，说明音频与麦克风是干净的，
-> 剩下的偏差全部来自模型与配置，不是录音。
-
-> **耗时波动**：同一批音频连跑三次，单句 ASR 在 274–1023ms 之间波动（P50 408–601ms），
-> 期间本机在跑构建与测试。引用 ASR 数字 MUST 注明 CPU 占用；SLO 只认空载 P95。
+LLM 纠错/改写功能已于 0.4.0 移除，`--correct` 相关流程与守卫裁决不再适用。质量评估只量句级 ASR + `ime-post` 后处理的结果。
 
 ## 统计口径
 
 - 分位数用**最近秩法**：`p95 = 排序后第 ceil(0.95*n) 个`，空集返回 0
 - SLO 只看 `outcome=Injected` 的 `e2e_ms`，P95 ≤ 1500ms
-- RTF = `ms_asr / speech_ms`；ASR > 800ms 时 SHOULD 关闭模型纠错（当前实现未自动降级，
-  靠默认关 + 用户开关；若开启且 ASR 偏慢，e2e 可能破 1.5s，见 `latency-budget.md`）
+- RTF = `ms_asr / speech_ms`；LLM 纠错已移除，不再有"ASR 慢时关纠错"的降级路径（见 `latency-budget.md`）
 
 ## 对应实现
 
@@ -175,5 +137,5 @@ ASR 原始输出，`--correct` 才把模型纠错计入（与运行时默认一�
 | Python 核 Trace | `core/xifeng/trace.py` |
 | Python 核质量评估 | `core/quality_check.py` |
 | 历史 / 统计 | `core/xifeng/store.py`（`history` 表） |
-| 规则层（已下线） | 原 `core/xifeng/glossary.py`；现由 `correction.py` 取代 |
+| 规则层（已下线） | 原 `core/xifeng/glossary.py`；LLM 纠错亦于 0.4.0 移除 |
 | Rust | `crates/ime-core/src/trace.rs`（推迟，见 D6） |

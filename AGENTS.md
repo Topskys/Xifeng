@@ -55,7 +55,7 @@ cargo build -p ime-py --release          # 只编译扩展，不装进 venv
 - 音频/文本 **禁止** 离开本机；联网只有模型下载与版本检查（后者只取 release 元数据）
 - 注入前 MUST 校验焦点仍在快照窗口；提权目标 MUST 显式失败，禁止静默
 - 换行用 `VK_RETURN`，**禁止** 发送 Unicode `\n`
-- 注入文本 MUST 经过 `postprocess`；开启纠错时模型输出 MUST 通过守卫（删词/大改/解释性输出一律丢弃）；空结果不注入
+- 注入文本 MUST 经过 `postprocess`；**LLM 纠错/改写功能已移除**（0.4.0），不再有"模型输出守卫"这条路径；空结果不注入
 - 剪贴板兜底 MUST 恢复原内容；若期间剪贴板已被改写则 MUST NOT 覆盖
 - 日志禁止记录识别文本全文，只记长度与 outcome
 - 推理 MUST 在独立线程，**禁止** 在音频回调里调用 ASR
@@ -82,8 +82,9 @@ cargo build -p ime-py --release          # 只编译扩展，不装进 venv
 Rust 宿主: hotkey(WH_KEYBOARD_LL 实时状态机) → voice(编排: cpal 按需开麦→SPSC 环形缓冲→喂送线程)
         → PythonEngine(PyO3) → post(ime-post Rust) → inject(SendInput)
         托盘/自启/浮窗(webview)/设置读取 都在壳里
-内嵌 Python: xifeng.pipeline.initialize/transcribe_audio/correct_text/status_json/
+内嵌 Python: xifeng.pipeline.initialize/transcribe_audio/status_json/
         get_settings_json/session_record/shutdown；PCM 以 numpy 只读视图零拷贝传入。
+        correct_text 已移除（恒等 no-op 兼容旧调用方），不再加载纠错模型。
         推理在 feeder/spawn_blocking 线程；音频回调只做「拷贝→入环」。
 ```
 
@@ -92,11 +93,11 @@ D16 后：触发链在壳里，**Python --ptt --tray 语音服务已退役**（s
 录音浮窗是 `?window=overlay` webview 页（`voice://level` 音量事件）。
 已知限制：设置热更分两类（D24/D25）——**构造参数**（语言/线程数/模型目录/ITN）在保存时
 经 `AsrRuntime.apply_settings` 立即重建 recognizer；**其余项**在下一次语音会话
-边界生效（会话中段不变）；纠错（LLM）与
-统计/历史经 PyO3 直调（correct_text/session_record），不再走 IPC；G7 提权目标已接反馈链
+边界生效（会话中段不变）；统计/历史经 PyO3 直调（session_record），不再走 IPC；
+LLM 纠错功能已移除（0.4.0），config 里旧的 `model_correct` / `correction_prompt` /
+`correction_history_limit` 仅作兼容保留、不再生效；G7 提权目标已接反馈链
 （voice://elevated → 主窗口 toast）；voice_test 仅 debug/e2e 构建可用。
-纠错上下文与自定义提示词只经 config.json 配置（`correction_history_limit` /
-`correction_prompt`），不新增界面编辑器；`store_text=false` 时不读取历史。
+`store_text=false` 时不读取历史。
 界面下载模型仍在开发中，安装文档不得把它写成已交付能力。
 
 Rust 以 PyO3 扩展（`xifeng_rs.pyd`）参与：`crates/ime-post` 放文本规则，`crates/ime-vad` 放 VAD 算法，`crates/ime-py` 只做

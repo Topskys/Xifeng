@@ -5,7 +5,7 @@
 ## G1 PyO3 / GIL
 
 - Python 解释器 MUST 固定在推理线程初始化，禁止跨线程使用
-- GUI 与核心分进程是刻意的：Python 崩溃（如 llama.cpp segfault）MUST NOT 拖死输入功能
+- 现行单进程形态下，原生段错误（如 ONNX segfault）会带崩界面与语音；隔离属于后续优化
 - 推理线程持 GIL 时，Rust 侧不得再调用 Python API（会死锁）
 
 ## G2 UTF-16 代理对
@@ -42,7 +42,7 @@
 
 ## G8 首包冷启动
 
-- onnxruntime 首次推理 + llama.cpp 首次 decode 各有 500ms+ 开销
+- onnxruntime 首次推理有 500ms+ 开销（LLM 纠错已于 0.4.0 移除，不再有 llama.cpp decode）
 - MUST 启动 warmup，否则首次输入必超 1.5s
 
 ## G9 量化后标点丢失
@@ -64,7 +64,7 @@
 
 结论：
 1. 边界规则只能处理"带标点/空格"的语气词，粘连的删不掉——这是刻意取舍（删了会误伤 `呃逆`）
-2. 粘连清理只能交给模型纠错（G32，默认关）；守卫会拒绝删词，所以不保证修掉
+2. 粘连的语气词保持原样（LLM 纠错已于 0.4.0 移除）；不要为了删粘连而放宽正则（会误伤词内字）
 3. 测试用例 MUST 同时覆盖"能删"与"不能删"，禁止为了删粘连而放宽正则（会误伤词内字）
 
 ## G12 ITN 的数字/标点收益与混排英文退化要一起记账
@@ -294,7 +294,7 @@ Tk 窗口：收到 43 个键 → ['Control_R', ..., 'a', ...]
 - `asr.DEFAULT_LANGUAGE = "zh"`，语言 MUST 显式传入，禁止依赖 auto
 - 换语言（英文/日文）要走配置项 + 用户显式选择，不能靠模型猜
 - 固定 `zh` 的副作用：混排英文词会被按中文音素拆（`Xifeng` → `voice i e`），
-  属模型能力边界，靠可选的模型纠错补（G32），不属于配置问题
+  属模型能力边界，无纠错可补，不属于配置问题
 - 固定 `zh` / 关 ITN 都**不增加推理耗时**（512 vs 528ms），可以放心写死
 
 ## G23 开流静默期与松手尾音：按住 1.5s 只收到 0.1–1.3s
@@ -655,66 +655,22 @@ Edge 必须用独立 `--user-data-dir` + `--remote-debugging-port=9222` + `--new
 只关自己以独立 profile 启动的 PID（或按 `--user-data-dir` 过滤），
 也 MUST NOT 复用/接管用户已开的浏览器窗口。
 
-## G32 模型纠错：会删词、会续写，必须默认关 + 守卫
+## G32 模型纠错：已于 0.4.0 移除
 
-纠错从"人写术语表"改成"本地 Qwen2.5-0.5B-Instruct Q4_K_M（491MB）+ llama.cpp"。
-同一句 prompt 在 CPU 上实测（8 线程）：
+原本的本地 Qwen2.5-0.5B 纠错 + 守卫方案（含默认关、规则、延迟数据）已彻底移除，不再加载模型、不再读历史上下文或自定义提示词。句级识别统一经 `ime-post` 后处理后注入。
 
-| 输入 | 输出 | 结果 |
-|---|---|---|
-| `这个会议机要发给我` | `这个会议纪要发给我。` | ✅ 同音字 |
-| `请把 red me 文件发给张三` | `请把 README 文件发给张三` | ✅ 专有名词 |
-| `帮我把 voice i e 的 read me 提交` | `把Xifeng的README提交` | ❌ **"帮我"被吞** |
-| `今天的会推迟到下午三点` | `今天的会推迟到下午三点二十。` | ❌ 句尾续写 |
-| `这个会议机要发给我` | 原样返回 / 补句号 | 不稳定（0.5B 能力边界） |
+旧的 `model_correct` / `correction_prompt` / `correction_history_limit` 仅作配置兼容，不再生效；`correct_text` 为恒等 no-op。历史详情见 `00-process/plan.md` D12/D26 与 `00-process/archive/`。
 
-**结论：不能默认开，也不能"模型说啥就注入啥"。**
+## G33 冻结包 CRT 版本混用：旧版 msvcp140 顶掉系统版
 
-- **默认关**：`Settings.model_correct = False`；配置页只有一个开关，没有术语表
-- **模型位置**：`%LOCALAPPDATA%\Xifeng\models\llm\qwen2.5-0.5b-instruct-q4_k_m.gguf`
-  （与 SQLite 同目录，**不进 dist/exe**；`IME_LLM_MODEL` 可覆盖）。缺失时开关禁用
-- **守卫**（`correction.check`）— 任一命中就回退原文：
-  - 句首删字（`drop-start`，只允许语气词）
-  - 连续删除 > 3 字（`drop`）；总删除 > 1/4（`drop`）
-  - 句首/句尾新增内容（`edge-add`，模型在续写）
-  - 只改标点（`punct-only`，拒绝强行补句号）
-  - 多行/`输出：`/```/标签 → 解释性输出（`explain`）
-  - 字符相似度 < 0.80 或长度差 > 3/25%（`diff`/`length`）
-- **延迟**：模型加载 ~1.1s，warmup ~1.7s，热身后 **0.35–1.5s/句**（短句 0.35s，长句/冷启动更慢）。
-  所以开启时 MUST 在 `Pipeline.warmup()` 里热身；否则第一句必然 +4s，直接破 1.5s
-- **降级**：模型缺失/`llama_cpp` 加载失败只警告一次，然后按清理后的原文注入，绝不逐句重试
-- **隐私**：日志只记 `ms_correct` 与拒绝原因（枚举），不记文本
+> **历史触发点**：最早在 0.3.0 的 `--correct` 纠错路径（llama.cpp wheel）上发现；
+> LLM 纠错已于 0.4.0 移除，但打包时的 CRT 版本覆盖规则仍 MUST 保留。
 
-验证口径：`uv run python run_spike.py --text "..." --correct --no-inject` 看
-`[correct] applied/保留原文`；`quality_check.py --correct` 量开启纠错后的 CER。
+现象（只在 PyInstaller 产物里复现，源码形态完全正常）：产物里被收进旧版
+`_internal\MSVCP140.dll`（14.31），而 Windows 优先加载 exe 同目录的副本，
+于是它顶掉系统新版（14.42）；任何用较新工具链构建的 C 扩展都可能在初始化时直接段错误。
 
-
-## G33 冻结包 `--correct` 崩在 `llama_backend_init()`：旧版 msvcp140 顶掉系统版
-
-现象（只在 PyInstaller 产物里复现，源码形态完全正常）：
-
-```
-[correct] 模型加载失败：加载失败：OSError: exception: access violation reading 0x0000000000000000
-  File "llama_cpp\llama.py", line 208, in __init__
-    llama_cpp.llama_backend_init()
-```
-
-排查过程中**全部排除**（改完仍然崩，别再走一遍）：
-
-| 怀疑对象 | 验证方式 | 结论 |
-|---|---|---|
-| `_internal` 根目录与 `_internal/llama_cpp/lib` 各有一份 `llama.dll`/`ggml*.dll` | 删掉根目录那份 / 只留 `lib` 那份 | 无关（哈希相同，删任一份照崩） |
-| DLL 依赖解析顺序 | `LLAMA_CPP_LIB_PATH` 指向根目录 | 无关 |
-| 预加载顺序（`ggml-base → ggml → ggml-cpu → llama`，`RTLD_GLOBAL`） | 运行时钩子 | 无关 |
-| onnxruntime / OpenMP 冲突 | 源码里先 `import sherpa_onnx` 再 load | 无关（源码形态都正常） |
-| PyInstaller 收集不全 | `llama_cpp/lib` 里 `.dll` 齐全、`llama_cpp.py` 能 import | 无关 |
-
-真正原因是**运行库版本混用**：PyInstaller 从某个依赖里收进 `_internal\MSVCP140.dll` **14.31**，
-而 Windows 优先加载 exe 同目录的副本，于是 14.31 顶掉了系统的 **14.42**；
-`llama-cpp-python 0.3.36` 的 `llama.dll`/`ggml-cpu.dll` 是 **14.40** 工具链构建的，
-混用旧 `msvcp` 就在第一次调 `llama_backend_init()` 直接段错误。
-
-定位手法（最省时间的一步）：把 `_internal\MSVCP140.dll` 改名 → 立刻 `[correct] applied`。
+定位手法（最省时间的一步）：把 `_internal\MSVCP140.dll` 改名复现/排除，
 再分别只回滚其中一个，确认是 `msvcp140` 而不是 `vcomp140`。
 
 **修复**：`packaging/build.py` 的 `fix_msvc_runtime()` —— 打包末尾用 `System32` 里**更新**的
@@ -723,7 +679,6 @@ Edge 必须用独立 `--user-data-dir` + `--remote-debugging-port=9222` + `--new
 
 - **不要用"删掉这个 DLL"来修**：目标机可能没装 VC redist，删了就换成"找不到 DLL"
 - 改这里 MUST 用版本号比较，不要写死"删 msvcp140"
-- `IME_DEBUG=1` 会打开 llama.cpp 日志并在加载失败时附带 traceback（`correction._debug()`）
 - 同类坑还会以别的形式出现：任何 14.3x 的 CRT 都可能和 14.4x 构建的 wheel 打架
 
 ## G34 录音浮窗的毛玻璃/圆角：Tk 不是 WPF，别指望 DWM 亚克力
@@ -1282,7 +1237,7 @@ index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日�
 识别会明显变差。真要两者兼得，得换支持流式解码的 ASR 后端，
 而不是继续调这几个常量。
 
-## G48 流式会话不记账：历史、统计、纠错上下文三者一起失灵
+## G48 流式会话不记账：历史与统计一起失灵
 
 **症状**（2026-12-06）：开着流式说完一句，日志明明写着
 `[stream] 注入 index=0 outcome=Injected`，字也确实进了目标窗口，但
@@ -1303,10 +1258,8 @@ index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日�
 所以会话结束时 `run()` 手上只有**最后一段**的字数和耗时，前面几段的信息
 已经随 feeder 的局部变量销毁了，想补一行 `session_record` 也无从聚合。
 
-**连带后果**（比"历史页看不到"更严重）：纠错的上下文来自
-`Store.correction_history(limit)`，它只取 `outcome=Injected` 的记录。
-流式会话不落库 → **开着流式时，纠错的历史上下文恒为空**，
-`correction_history_limit` 形同虚设。统计页的 P50/P95、字数、成功率同样漏算。
+**连带后果**：统计页的 P50/P95、字数、成功率同样漏算；
+旧版还曾让纠错历史上下文为空（LLM 纠错已于 0.4.0 移除，不再适用）。
 
 **解法**：`Mic` 上挂一个会话级累加器 `Arc<Mutex<StreamStats>>`，两处注入
 都往里 `record_segment()`，会话结束写**一条**聚合历史。

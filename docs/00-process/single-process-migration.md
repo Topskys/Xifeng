@@ -50,7 +50,7 @@ D14（2026-11-09）/ D16（2026-11-13）曾定稿**双进程**形态，**现为�
 
 ```
 xifeng.exe（Tauri 壳，Rust）  ──stdio NDJSON──>  Xifeng-Core.exe（Python 3.11 sidecar）
-  热键 / 采集 / VAD 裁剪 / 后处理 / 注入 / 托盘 / 浮窗        SenseVoice ASR / Qwen 纠错 / SQLite
+  热键 / 采集 / VAD 裁剪 / 后处理 / 注入 / 托盘 / 浮窗        SenseVoice ASR / SQLite
 ```
 
 现行架构（见 `01-overview/architecture.md`）：
@@ -81,8 +81,9 @@ xifeng.exe（唯一进程）
 | 热键 | 150ms 观察窗（历史文本） | **用户主动删除观察窗**，按下即开麦 + 组合键即时中断（设计变更，已从冲突清单移除） |
 | 延迟 | P95 582ms（历史实测） | 设计稿写 **< 500ms**（优化稿另写 ≤450ms，口径不一致）；现行硬指标仍是 ≤1500ms，新基线待重测 |
 
-**状态**：单进程已采用，版本 **0.4.0**。冷路径（LLM 纠错）子进程混合形态属**未落地**方向，
-不是现行架构；兼容文件保留使回退不需从零恢复。
+**状态**：单进程已采用，版本 **0.4.0**。冷路径子进程混合形态属**未落地**方向，
+不是现行架构；兼容文件保留使回退不需从零恢复。LLM 纠错已于 0.4.0 移除，
+不再是冷路径候选，旧字段仅作兼容。
 
 ---
 
@@ -92,7 +93,7 @@ xifeng.exe（唯一进程）
 |---|---|---|---|---|
 | A1 | DOC2/DOC3 §6.3 Phase 1、DOC4 §10.3 | Rust 进程内 `import xifeng` 并调 `pipeline` 函数 | 同进程调用返回，无 sidecar 参与 | **已落地**：`PythonEngine::init` 直接 import `xifeng.pipeline` |
 | A2 | DOC2/DOC3 Phase 2、DOC4 §10.3 | ASR 改为 PyO3 直调 | 识别延迟不劣于原值（需 bench 数字） | **代码层已落地**；延迟新基线**待重测** |
-| A3 | DOC2/DOC3 Phase 3、DOC4 §10.3 | 迁移 VAD / 纠错 / SQLite，消除运行时管道 | 全链路单进程，无管道；`uv run pytest` + parity 全绿 | **Python 侧已通过 422 用例**；Rust 侧收尾中，最终门禁待主会话 |
+| A3 | DOC2/DOC3 Phase 3、DOC4 §10.3 | 迁移 VAD / SQLite（原设计还含纠错，已移除），消除运行时管道 | 全链路单进程，无管道；`uv run pytest` + parity 全绿 | **Python 侧已通过 422 用例**；Rust 侧收尾中，最终门禁待主会话 |
 | A4 | DOC2/DOC3 Phase 4、DOC4 §10.3 | 单一可执行文件，干净机器安装即用 | 安装包 + 冷启动实测 | **待验证**（打包/安装验收由主会话执行） |
 | A5 | DOC2/DOC3 §6.1、DOC4 §10.1 | 延迟 P95 582ms → < 500ms（优化稿 O1 写 ≤450ms） | `bench.py --n 20` 各阶段 P50/P95，且先判环境可信度 | **待重测**（设计稿目标口径本身不一致；硬指标仍是 ≤1500ms） |
 | A6 | DOC1 §十三 | 四类故障演练：推理 panic、提权窗口注入、远程桌面按热键、组合键即时中断 | 降级不闪退 + 显式失败 | **待验证**（`catch_unwind`/看门狗未实现，不宣称通过） |
@@ -128,8 +129,8 @@ xifeng.exe（唯一进程）
 | `cargo check -p xifeng` | ❌ **失败**（当时） | 2026-12-09 22:02 `xifeng_check.txt`（未跟踪产物）：同上 numpy feature 冲突 | 与报告中「cargo check 通过 3 个 package / 1 个 package」直接矛盾；两说法彼此也不一致 |
 | `cargo check` / `cargo build`（MSVC） | ❌ **失败**（当时，已核实） | 2026-12-09 22:15 `check_output.txt`、22:21 `build_output.txt`、22:30 `check_err.txt`（均在 `apps/desktop/src-tauri/`）：三份日志均为 `error: failed to run custom build command for libsqlite3-sys v0.28.0`，build-script `exit code: 1`；底层 `cl: error D8050: 无法执行 ...\c1.dll` / `cc-rs ... command did not execute successfully`；`target/debug/build/libsqlite3-sys-*/` 两个目录均**无 `output` 文件** | 报告称「cargo check 通过、仅 MSVC 警告、非核心功能可运行」**已核实不实**（`SESSION_NOTES.md:39-41`、`FINAL_REPORT.md:113-118`、`STATUS_CHECKLIST.md:22-25`）；`STATUS_SUMMARY.md` 自己承认 `pnpm tauri:dev` 失败，自相矛盾 |
 | Rust 代码可编译（调用符号是否齐全） | ❌ **未编译通过**（已核实，与报告矛盾） | 2026-12-09 审计：`commands.rs` 第 4 行 `use ime_post::postprocess;`——`crates/ime-post` 实际只导出 `process`/`filter_hallucination`/… 无 `postprocess`；第 25 行 `inject::send_text(...)`——`inject.rs` 实际 API 是 `inject_ex(...)`；`main.rs` 第 27/28/48 行用 `State<'_, ...>` 但文件内无 `use tauri::State` | 报告「核心模块已实现并通过基本验证 / 90% 完成」**已核实不实**；正确口径是**未编译、主链路未接通**。代码正被并行 agent 修改，需重新 `cargo check -p xifeng` 确认 |
-| 接口「字节级等价 / 向后兼容」 | ❌ **已核实不实**（审计时） | 审计当时 `core/xifeng/pipeline.py` 由 476 行删到 133 行，`core/xifeng/ipc.py` 仍在（未删除）；新接口 `transcribe_audio`/`correct_text`/`status_json` 无 parity 或等价测试输出。本轮复核：工作区 `pipeline.py` 已被并行 agent 改为 355 行、`ipc.py` 350 行，仍在变动 | 「所有接口保持字节级等价」没有证据；行数剧变 + IPC 仍在本身就否定「已等价」；必须重跑 `tests/test_postprocess_parity.py` 与 VAD parity 才能重判 |
-| Python 模块可导入（vad/asr/correction/bridge/postprocess + pipeline 7 函数） | ⚠ **报告声称，本轮未复核** | `FINAL_STATUS.md` §1 贴出成功输出；脚本 `verify_modules.py`（22:14）/`test_imports.py`（22:11）存在，但工作区无原始 stdout 存档；脚本用 `sys.path.insert` + 系统 Python，不是 `uv run` | 报告数字互相打架（「5 大模块 17 函数」vs「7 个函数」）；代码仍在改动，状态记 **未验证** |
+| 接口「字节级等价 / 向后兼容」 | ❌ **已核实不实**（审计时） | 审计当时 `core/xifeng/pipeline.py` 由 476 行删到 133 行，`core/xifeng/ipc.py` 仍在（未删除）；新接口 `transcribe_audio`/`correct_text`（后者已为兼容 no-op，纠错于 0.4.0 移除）/`status_json` 无 parity 或等价测试输出。本轮复核：工作区 `pipeline.py` 已被并行 agent 改为 355 行、`ipc.py` 350 行，仍在变动 | 「所有接口保持字节级等价」没有证据；行数剧变 + IPC 仍在本身就否定「已等价」；必须重跑 `tests/test_postprocess_parity.py` 与 VAD parity 才能重判 |
+| Python 模块可导入（历史清单含已移除的 correction；vad/asr/bridge/postprocess + pipeline 7 函数） | ⚠ **报告声称，本轮未复核** | `FINAL_STATUS.md` §1 贴出成功输出；脚本 `verify_modules.py`（22:14）/`test_imports.py`（22:11）存在，但工作区无原始 stdout 存档；脚本用 `sys.path.insert` + 系统 Python，不是 `uv run` | 报告数字互相打架（「5 大模块 17 函数」vs「7 个函数」）；代码仍在改动，状态记 **未验证** |
 | 热键按下即开麦 / 组合键即时中断 | ⬜ **未验证** | 无 Tauri e2e、无 `cargo test` 输出留档 | 报告里有的打 `[x]`、有的打 `⏳`；移除 150ms 观察窗是用户主动设计变更（不是违规），但新状态机同样没有运行时证据 |
 | ASR 通过 PyO3 直调出字 | ⬜ **未验证** | 无模型加载日志、无 `asr_end` 结果 | 报告中也标为待办 |
 | 文本注入（焦点校验 + SendInput / 剪贴板兜底） | ⬜ **未验证** | 无 e2e 注入记录（outcome / 焦点快照） | 必须复用现有 `inject.rs`，不得绕过焦点校验（§4） |
@@ -163,7 +164,7 @@ xifeng.exe（唯一进程）
 | **识别语言 MUST 显式指定（zh/en/ja/ko/yue），换语言重建 recognizer** | `pipeline.py` 草案把模型路径写死、无 language 字段 | 丢失 G22 修复（auto 会把普通话判成粤语） | 配置仍由 `config.json` 驱动；现行入口是 `pipeline.set_language` / `update_config`（同进程调用，**无运行时 IPC**），非法值显式报错 | 不可协商 |
 | **日志禁止记录识别文本全文；只记长度与 outcome** | DOC1 O9 看板只记阶段耗时与 outcome（好）；`session_record` 写库 | 需区分「库」与「日志」 |看板/日志只记长度与 outcome；文本只进 `xifeng.db`（且 `store_text=false` 时不写） | 按既有规则 |
 | **打包产物 MUST 落仓库外（G24）；构建前杀 `xifeng.exe`（G37）** | 设计稿 PyOxidizer 单一二进制 | 在仓库目录构建会继承 Low 标签、钩子失效 | 任何产物落到 `%TEMP%` / `D:\env` 等仓库外目录；`tauri build` 前先杀旧壳 | 按既有规则 |
-| **崩溃传染没有天然隔离** | 设计稿依赖 `catch_unwind`，但承认兜不住原生段错误 | 单进程下 ONNX/llama 段错误会带崩 UI | 混合形态（冷路径子进程）+ 超时看门狗属**未落地的后续优化**，不要写成「已解决」 | 后续优化 |
+| **崩溃传染没有天然隔离** | 设计稿依赖 `catch_unwind`，但承认兜不住原生段错误 | 单进程下 ONNX 段错误会带崩 UI | 混合形态（冷路径子进程）+ 超时看门狗属**未落地的后续优化**，不要写成「已解决」 | 后续优化 |
 
 ---
 

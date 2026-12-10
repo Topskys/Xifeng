@@ -5,14 +5,14 @@
 当前交付形态（0.4.0）是**单进程**：Tauri/Rust 壳（`xifeng.exe`）通过 PyO3 内嵌 CPython 3.11，
 直接调用 `xifeng.pipeline`；**没有 `Xifeng-Core.exe` sidecar，也没有运行时 NDJSON IPC**
 （`plan.md` D28 取代 D14/D16）。热键、采集、VAD、后处理、注入、浮窗、托盘都在壳里；
-Python 只做 ASR 与可选纠错。`core/` 放 Python 源码，`apps/desktop/` 放 Tauri 壳，
+Python 只做 ASR/VAD。`core/` 放 Python 源码，`apps/desktop/` 放 Tauri 壳，
 `crates/` 放 PyO3 扩展。打包与安装验收**待验证**。
 
 ## A. 用安装包（不需要开发环境）
 
 1. 从 [Releases](https://github.com/Topskys/Xifeng/releases) 下载 `Xifeng_0.4.0_x64-setup.exe`（旧 Release 可能仍使用「溪风」显示名；**安装目录名是 `Xifeng`**）
 2. 默认安装到 `D:\Program Files (x86)\Xifeng`（没有 D 盘时回退 `%LOCALAPPDATA%\Programs\Xifeng`；安装器**默认不带模型**）
-3. 按 [配置与模型准备](configuration.md) 准备 ASR 模型；已有目录可在「模型」页添加。图形下载功能仍在开发，VAD/LLM 需手动准备
+3. 按 [配置与模型准备](configuration.md) 准备 ASR 模型；已有目录可在「模型」页添加。图形下载功能仍在开发，VAD 需手动准备
 4. 打开记事本，**按住右 Ctrl** 说一句，松开
 
 托盘图标可打开主界面或退出；数据在 `%LOCALAPPDATA%\Xifeng`，卸载不删。
@@ -22,7 +22,7 @@ Python 只做 ASR 与可选纠错。`core/` 放 Python 源码，`apps/desktop/` 
 **除了模型，什么都不用装**——不需要 Python、不需要 Node、不需要 Rust、
 不需要 Visual Studio、不需要 WebView2（Win10/11 一般已自带）。
 
-原因是 0.4.0 把 CPython 3.11 解释器与依赖（numpy / sherpa-onnx / llama.cpp 等）
+原因是 0.4.0 把 CPython 3.11 解释器与依赖（numpy / sherpa-onnx 等）
 **内嵌进同一个 `xifeng.exe` 进程**，由 PyO3 在 Rust 宿主里初始化；不再有独立的
 `Xifeng-Core.exe`。旧口径「sidecar onedir + `_internal/`」是历史形态。
 
@@ -88,21 +88,6 @@ uv run python run_spike.py --text "呃 今天 我们 嗯 开个会，讨论一�
 [post] cleaned='今天 我们 开个会，讨论一下 PyO3。'
 ```
 
-纠错默认关，`--text` 不会调用模型。要试本地模型纠错（首次约 4s 冷启动；模型放
-统一根 `%LOCALAPPDATA%\Xifeng\models\llm`，见 packaging.md 的 D15 节）：
-
-```bash
-> uv run python run_spike.py --text "帮我把 voice i e 的 read me 提交" --correct --no-inject
-[correct] applied fixes=1 3515ms
-[post] raw='帮我把 voice i e 的 read me 提交'
-[post] cleaned='帮我把 Xifeng 的 README 提交'
-```
-
-模型改坏时会回退原文并打印原因（G32）：
-
-```
-[correct] 保留原文（drop-start）4288ms
-```
 
 ### 4. 下载模型（239MiB，可选）
 
@@ -112,7 +97,7 @@ uv run python run_spike.py --text "呃 今天 我们 嗯 开个会，讨论一�
 uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoice-small-int8"
 ```
 
-支持断点续传；默认走 `hf-mirror.com`（官方源国内不通）。可选 VAD/LLM 的准备方式见
+支持断点续传；默认走 `hf-mirror.com`（官方源国内不通）。可选 VAD 的准备方式见
 [配置与模型准备](configuration.md)。模型页的图形下载功能仍在开发，不能替代此步骤。
 
 ### 5. 录一段，看 Trace
@@ -222,7 +207,6 @@ uv run python quality_check.py
 - 屏幕会逐句显示要读的句子：按回车开始，读完再按回车
 - 结果：每句 CER + 总体判定（≤5% 合格 / ≤15% 可接受 / >15% 有问题）
 - 默认量**注入前的最终文本**（清理 + 归一化）；`--no-refine` 只看 ASR 原始输出
-- `--correct` 才把模型纠错计入 CER（与运行时默认一致：默认关）
 - 录音存 `fixtures/quality/01.wav…05.wav`，可复算：`uv run python quality_check.py --wav-dir fixtures/quality`
 
 > 必须用真人录音。TTS 合成音频对 SenseVoice 太友好，CER 接近 0，不代表真实分布。
@@ -245,7 +229,7 @@ uv run python run_spike.py --no-store-text       # 历史只留长度，不落�
 ```bash
 uv run python run_spike.py --web                 # 默认打开统计页
 uv run python run_spike.py --web --tab history   # 直接开历史页
-uv run python run_spike.py --web --tab config    # 纠错开关、清理规则、注入方式
+uv run python run_spike.py --web --tab config    # 清理规则、注入方式、常驻麦克风
 ```
 
 Web 界面是**独立进程**：本地只监听 `127.0.0.1:8642`，用系统 Edge 的 `--app` 打开

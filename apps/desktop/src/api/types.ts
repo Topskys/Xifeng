@@ -23,15 +23,16 @@ export interface Settings {
   show_popup: boolean
   /** 常驻麦克风：开启后跨会话保留设备流（指示灯常亮），默认关闭 */
   resident_mic: boolean
+  /** @deprecated LLM 纠错已于 0.4.0 移除；字段仅作旧 config.json 兼容，界面不再提供开关 */
   model_correct: boolean
   popup_color: string
   /** ASR 识别语言：zh | en | ja | ko | yue */
   language: string
   /** ITN 标点与数字改写（默认开启；中英混排时可关闭） */
   use_itn: boolean
-  /** 本地纠错读取的最近成功历史轮数（0–50，默认 10；config.json 手改） */
+  /** @deprecated LLM 纠错已于 0.4.0 移除；旧配置兼容保留，不再生效 */
   correction_history_limit: number
-  /** 自定义术语/风格提示；不能关闭纠错安全守卫 */
+  /** @deprecated LLM 纠错已于 0.4.0 移除；旧配置兼容保留，不再生效 */
   correction_prompt: string
   /** 是否把识别文本存入本地历史库 */
   store_text: boolean
@@ -42,7 +43,7 @@ export interface Settings {
 export interface ModelInfo {
   path: string
   name: string
-  /** 模型用途：ASR（语音识别）/ llm（文本润色） */
+  /** 模型用途：ASR（语音识别）/ llm（旧纠错模型，已不再使用，仅列表兼容） */
   kind?: "ASR" | "llm"
   quant: string
   size: number
@@ -115,10 +116,11 @@ export interface Bootstrap {
   configPath: string
   settings: Settings
   models: {
-    /** 当前选择：ASR 目录 / LLM gguf 文件（空串表示未选） */
+    /** 当前选择：ASR 目录 / 旧 LLM gguf 文件（空串表示未选；llm 仅兼容保留） */
     current: { asr: string; llm: string }
     list: ModelInfo[]
   }
+  /** @deprecated LLM 纠错已于 0.4.0 移除；旧字段兼容保留，界面不再读取 */
   correction: { available: boolean; name: string; sizeMB: number; dir: string }
   autostart: boolean
 }
@@ -152,7 +154,7 @@ export type StreamStatus =
 export interface StreamSegment {
   /** 分段索引，从 1 开始递增 */
   index: number
-  /** 该段识别文本（原始，未经后处理 / 纠错） */
+  /** 该段识别文本（原始，未经后处理） */
   text: string
   /** 该段时间戳（ISO 8601） */
   ts: string
@@ -167,7 +169,7 @@ export interface StreamEnd {
   ok: boolean
   /** 最后一段的索引 */
   index: number
-  /** 后处理与纠错守卫后合并的最终完整文本（ok 为 true 时有效） */
+  /** 后处理后合并的最终完整文本（ok 为 true 时有效） */
   text: string
   /** ok 为 false 时的错误信息 */
   error: string | null

@@ -49,7 +49,7 @@ export function AboutPage({
             <Badge variant="muted">Xifeng v{boot.version}</Badge>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            按住热键说话，松开出字，落在光标处。识别、纠错与注入全程在本机完成。
+            按住热键说话，松开出字，落在光标处。识别与注入全程在本机完成。
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -69,7 +69,7 @@ export function AboutPage({
       <Card className="mt-3 rounded-xl border-border p-5">
         <div className="text-sm font-semibold">简介</div>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          溪风是一款基于语音模型本地推理的语音输入法，可选本地小模型润色整句、支持自定义术语表。
+          溪风是一款基于语音模型本地推理的语音输入法，识别与注入全程在本机完成，音频与文本不离开这台电脑。
         </p>
       </Card>
     </div>

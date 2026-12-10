@@ -79,7 +79,6 @@ cargo new D:\temp\smoke; cd D:\temp\smoke; cargo build   # Finished dev profile 
 
 | 缺的东西 | 什么时候需要 |
 |---|---|
-| `cmake` / `ninja` | `llama-cpp-2`（纠错推理）用 `cmake` crate 编 C++，届时 `winget install Kitware.CMake` |
 | `just` | 计划里的 `justfile`；纯 Rust 阶段先用 `cargo` 原生命令即可 |
 | `sherpa-rs` 的 onnxruntime 动态库 | Step 5 接 ASR 时按平台带预编译 DLL，不走 cmake |
 

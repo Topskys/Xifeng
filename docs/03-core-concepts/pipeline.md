@@ -22,7 +22,7 @@ Idle ──────────────▶ Recording ──hotkey up─�
 | `Idle` | 等待热键 | 只接受热键按下 |
 | `Recording` | 采集音频 | 只入队；Esc 取消；60s 上限 |
 | `Decoding` | ASR 推理 | 不可取消（M0），超时 5s |
-| `Processing` | 文本清理 +（可选）模型纠错 | 纯内存，不可中断 |
+| `Processing` | 文本清理（`ime-post` 后处理） | 纯内存，不可中断 |
 | `Injecting` | SendInput 序列 | 不可取消，块间 5ms |
 | 终态 | `Cancelled` / `Dropped` / `Failed` | 落 Trace 后回 `Idle` |
 
@@ -36,7 +36,7 @@ Idle ──────────────▶ Recording ──hotkey up─�
 
 | 模式 | 起点 | 终点 | e2e 组成 |
 |---|---|---|---|
-| PTT（M0） | 按下热键 | 松开热键 | ASR + 清理 (+纠错) + 注入 |
+| PTT（M0） | 按下热键 | 松开热键 | ASR + 清理 + 注入 |
 | VAD（M1） | 检测到说话 | 静音 240ms | 尾点 240ms + ASR + 清理 + 注入 |
 
 M0 用 PTT：**没有尾点检测开销**，延迟预算最省，也最容易定位问题。VAD 的价值是"不用按住"，不是更快。
@@ -47,7 +47,7 @@ M0 用 PTT：**没有尾点检测开销**，延迟预算最省，也最容易定
 |---|---|---|---|
 | e2e | 热键松开（或开始录音） | 注入完成 | `e2e_ms` |
 | ASR | 进入 `Decoding` | `transcribe` 返回 | `ms_asr` |
-| 清理 | 进入 `Processing` | `process`（+纠错）返回 | `ms_post`（纠错另记 `ms_correct`） |
+| 清理 | 进入 `Processing` | `process` 返回 | `ms_post` |
 | 注入 | 进入 `Injecting` | 最后一批 SendInput 返回 | `ms_inject` |
 
 口径与字段定义见 `../04-reference/metrics.md`。
@@ -55,19 +55,11 @@ M0 用 PTT：**没有尾点检测开销**，延迟预算最省，也最容易定
 ## 文本层顺序
 
 ```
-raw(ASR) → postprocess.process →（model_correct?）correction.correct → check 守卫
-                                        │                    │
-                                        │                    └─ 拒绝 → 保留清理后的原文
-                                        └─ 采纳 → normalize → inject
+raw(ASR) → postprocess.process → normalize → inject
 ```
 
-- 纠错在 `postprocess` **之后**：先去语气词/幻觉，模型看到的是干净句子，误判更少
-- 纠错**默认关**（`PipelineConfig.model_correct=False`）。开启时 MUST 在 `Pipeline.warmup()`
-  里先 `correction.warmup()`，否则第一句 +4s（G32）
-- 守卫是唯一安全边界：句首删字 / 连续删 >3 字 / 句首句尾新增 / 只改标点 / 解释性输出 /
-  相似度 <0.80 一律回退原文。**宁可漏改，不能改坏**
-- `trace.fixes` 记采纳的修改处数，`trace.ms_correct` 记耗时（只有数字，不含文本）
-- 模型缺失/加载失败只警告一次并关闭纠错，之后按原文注入，不逐句重试
+LLM 纠错/改写已于 0.4.0 移除，句级识别直接经 `ime-post` 后处理注入。
+旧的 `model_correct` / `correction_history_limit` / `correction_prompt` 仅作兼容，不再生效。
 
 ## 空结果路径
 
@@ -99,5 +91,5 @@ ASR → 只有语气词    → Dropped（standalone=drop）
 | 取消 | 无 | Esc |
 | 音频缓冲 | `list.append` | 预分配环形缓冲 |
 | VAD | 能量阈值（可选） | Silero v5（30ms 块） |
-| 纠错 | 本地模型（默认关，G32） | LLM 纠错 + 守卫（M2） |
+| 纠错 | 已于 0.4.0 移除（旧字段兼容） | — |
 | Trace | JSONL | 环形缓冲 + SQLite（M3） |

@@ -5,6 +5,9 @@
 > 唯一权威状态见 `single-process-migration.md`；
 > 历史进度报告见 `archive/`（不实断言标注见 `archive/AUDIT_NOTES.md`）。
 >
+> **更新（0.4.0）**：LLM 纠错/改写功能已移除。下文涉及纠错的行均为设计稿当时的历史描述，
+> `correct_text` 现为恒等 no-op，`model_correct` 等字段仅作兼容。
+>
 > **来源**：`archive/Xifeng_单进程架构设计文档.docx`（两份SHA256 完全相同，重复件已删）、
 > `archive/Xifeng_单进程重构代码.docx`、`archive/Xifeng_优化重构代码.docx`。
 > 后两份是**代码清单**，本文只提炼接口契约、关键算法/不变量与 O1–O12 优化项；
@@ -27,8 +30,8 @@
 | 启动 | spawn 子进程 + 管道握手 + 模型加载 | Tauri `setup` 阶段 `PythonEngine::init`，加载模型 + warmup 一次 |
 | 热键 | 150ms 观察窗（历史口径） | 实时状态机——**用户主动删除观察窗**，见 §5.1 |
 
-**非目标 / 范围说明**：D14/D16 双进程为历史架构，不再是现行口径。是否对冷路径（LLM 纠错）
-保留子进程混合形态属**未落地**的优化方向；运行时已无 sidecar。
+**非目标 / 范围说明**：D14/D16 双进程为历史架构，不再是现行口径。是否对冷路径
+保留子进程混合形态属**未落地**的优化方向；运行时已无 sidecar（原冷路径之一是 LLM 纠错，已于 0.4.0 移除）。
 `ipc.py` / `asr_runtime.py` / CLI `--ipc` 仅为测试/CLI 兼容路径。
 
 ## 2. 已采用架构
@@ -38,7 +41,7 @@ flowchart TB
     subgraph X["xifeng.exe（单一进程）"]
       A["Rust 宿主层<br/>WH_KEYBOARD_LL 热键 · cpal 采集 · SPSC 环形缓冲<br/>ime-post 后处理 · SendInput 注入 · 浮窗/托盘"]
       B["边界管理层（PyO3）<br/>PythonEngine · with_gil 调度<br/>catch_unwind/看门狗：后续优化，未实现"]
-      C["嵌入式 Python 层<br/>VAD · SenseVoice ASR · Qwen 纠错 · SQLite · 配置"]
+      C["嵌入式 Python 层<br/>VAD · SenseVoice ASR · SQLite · 配置"]
     end
     D["外部资源层<br/>模型（统一根 %LOCALAPPDATA%\\Xifeng\\models）"]
     A --> B --> C
@@ -52,7 +55,7 @@ flowchart TB
 |---|---|---|---|
 | Rust 宿主层 | 编译进主二进制 | 热键 / cpal / 喂送线程 / `ime-post` / SendInput | 热路径全在此，不经 Python |
 | 边界管理层 | Rust + PyO3 | `PythonEngine` | GIL 调度、生命周期；崩溃兜底属后续优化，未实现 |
-| 嵌入式 Python 层 | 同进程 CPython 模块 | VAD / ASR / 纠错 / SQLite / 配置 | 只承担推理与状态 |
+| 嵌入式 Python 层 | 同进程 CPython 模块 | VAD / ASR / SQLite / 配置 | 只承担推理与状态 |
 | 外部资源层 | 进程外文件 | 模型权重 | 统一根定位后注入路径 |
 
 **设计纪律**：热路径下沉 Rust，Python 只做推理；删除运行时 IPC 层后由 Rust 直接 import
@@ -70,7 +73,6 @@ flowchart TB
 | ⑤ | 边界 | PyO3 零拷贝送入 Python 推理线程 |
 | ⑥ | Python | Silero / 能量法按句切分 |
 | ⑦ | Python | SenseVoice int8 推理；PyO3 调用持 GIL，计算期由 C 扩展自己释放（禁止 `allow_threads(with_gil(...))`） |
-| ⑧ | Python | Qwen2.5-0.5B 纠错 + G32 守卫 |
 | ⑨ | Python | 编辑距离/长度比/ASCII token 校验，不过退原文 |
 | ⑩ | Rust | `ime-post` 后处理，与 Python 基准逐字节等价 |
 | ⑪ | Rust | SendInput(UNICODE) / 剪贴板兜底 |
@@ -86,7 +88,7 @@ flowchart TB
 |---|---|---|
 | 主线程（Tauri UI） | 渲染 / 事件循环 | 不持有、不触碰 Python |
 | 热键 / 音频回调 | 只做原子状态 + 拷贝 PCM 入环形缓冲 | 不进入 Python；禁止 IO/日志/推理/加锁 |
-| spawn_blocking / 喂送线程 | ASR / VAD / 纠错推理 | `Python::with_gil` 持锁；计算期由 numpy / sherpa-onnx / llama.cpp 的 C 扩展释放 |
+| spawn_blocking / 喂送线程 | ASR / VAD 推理 | `Python::with_gil` 持锁；计算期由 numpy / sherpa-onnx 的 C 扩展释放 |
 | ONNX 内核 | 纯 C++ 计算 | C 扩展内部释放 GIL |
 
 核心纪律：耗时推理必须离开 UI 线程，经 `PythonEngine` 串行化 GIL 访问，底层计算期释放 GIL。
@@ -101,15 +103,15 @@ flowchart TB
 
 | 接口 | 入参 | 返回 | 说明 |
 |---|---|---|---|
-| `initialize(model_dir)` | `str` | `None` | 加载 ASR / VAD / 可选纠错模型，warmup 一次；模型常驻 |
+| `initialize(model_dir)` | `str` | `None` | 加载 ASR / VAD，warmup 一次；模型常驻 |
 | `transcribe_audio(pcm, sr)` | `np.ndarray`, `int` | `str` | VAD + ASR；i16 LE bytes → `np.frombuffer` 只读视图；ndarray 直传、**无 `.tobytes()`**；返回**原始文本**（后处理在 Rust） |
-| `correct_text(raw)` | `str` | `str` | Qwen 纠错；G32 守卫不过关退原文 |
+| `correct_text(raw)` | `str` | `str` | 已移除纠错（0.4.0）：恒等 no-op，仅兼容旧调用方 |
 | `get_engine_status()` | — | `json str` | `status_json` 别名；模型加载状态 / 设置 |
 | `update_config(json)` | `str \| dict` | `json str` | 写 `config.json`（唯一真源）+ 热更构造参数 |
 | `status_json()` | — | `json str` | 兼容别名，被 `get_engine_status` 复用 |
 | `get_settings_json()` | — | `json str` | 从 config.json 读设置并报告实际生效值 |
 | `session_record(record)` | `dict` | **`dict`** | 记账，返回 `{"id": ...}`；**不是 JSON 字符串** |
-| `shutdown()` | — | `None` | 关闭 ASR/VAD/纠错/历史库 |
+| `shutdown()` | — | `None` | 关闭 ASR/VAD/历史库 |
 
 另有 `set_language(language)`（G22 显式校验 + 重建 recognizer）与管理接口
 （`bootstrap`/`stats`/`settings_save`/…），经 Tauri `py_call` 同进程派发，不是 stdio NDJSON。
@@ -120,9 +122,8 @@ flowchart TB
    `np.frombuffer` 复用底层内存。注意 `astype(np.float32)` 会产生一次复制，
    「全链路零拷贝」未经 profiler 证实。
 2. **崩溃兜底**：Rust `catch_unwind` + Python `try/except`；原生段错误兜不住，
-   需超时看门狗，冷路径（LLM 纠错）可保留子进程形成混合形态。
-3. **G32 守卫**：编辑距离 / 长度比 / ASCII token / 拒绝解释性输出，任一不过退原文；
-   默认纠错关闭。
+   需超时看门狗；冷路径子进程混合形态属未落地方向（原冷路径之一 LLM 纠错已移除）。
+3. **无纠错路径**：LLM 纠错/改写已于 0.4.0 移除，句级识别直接经 `ime-post` 后处理注入。
 4. **后处理 parity**：`crates/ime-post` 与 `xifeng/postprocess.py` 必须逐字节等价，
    parity 测试锁死；空结果不注入，换行用 `VK_RETURN`。
 5. **注入纪律**：注入前校验焦点仍在快照窗口；提权目标显式失败；剪贴板兜底须恢复原内容；
@@ -147,7 +148,7 @@ flowchart TB
 
 | 风险 | 对策 | 状态 |
 |---|---|---|
-| 崩溃传染（ONNX/llama 段错误带崩 UI） | `catch_unwind` 只兜 Rust panic；看门狗 + 冷路径子进程混合 | **未落地（后续优化）**，不要写成已实现 |
+| 崩溃传染（ONNX 段错误带崩 UI） | `catch_unwind` 只兜 Rust panic；看门狗 + 冷路径子进程混合 | **未落地（后续优化）**，不要写成已实现 |
 | GIL 阻塞 UI | `spawn_blocking`/喂送线程 + C 扩展计算期释放；UI 线程不触 Python；禁止 `allow_threads(with_gil(...))` | 设计纪律已落实到 `python_engine.rs` |
 | Windows libpython 依赖链 / 打包 | 构建时 `PYO3_PYTHON` 绑定 3.11（不用 abi3）；产物落仓库外、构建前杀旧壳 | ✅ 0.4.0 已验收：NSIS 钩子复制 DLL 到 exe 同级、`Lib/`/`DLLs/` 到安装根目录 |
 | Rust/Python 混合栈调试难 | `pyo3` full 特性 + `RUST_BACKTRACE` + `faulthandler` | 待验证 |
@@ -162,20 +163,20 @@ flowchart TB
 | 编号 | 优化项 | 类别 | 核心收益（预期） | 优先级 | 主要涉及文件 | 落地状态 |
 |---|---|---|---|---|---|---|
 | O1 | 音频零拷贝全链路 | 延迟 | 省 base64 编解码，P95 再降 20–40ms | P1 | `voice.rs` / `pipeline.py` / `bridge.py` | **已落地（视图层）**：`wrap_pcm_i16` + `transcribe_audio(ndarray)`；「全链路零拷贝」未经 profiler 证实 |
-| O2 | 推理崩溃隔离 | 稳定性 | ONNX/llama 段错误不再带崩整 App | P0 | `python_engine.rs` | **未落地（后续优化）**：单进程共享地址空间 |
-| O3 | 异步投机纠错 | 延迟 | ASR 原文先上屏，纠错原地替换 | P0 | `commands.rs` / `inject.rs` | **未落地（后续优化）** |
+| O2 | 推理崩溃隔离 | 稳定性 | ONNX 段错误不再带崩整 App | P0 | `python_engine.rs` | **未落地（后续优化）**：单进程共享地址空间 |
+| O3 | 异步投机纠错（历史） | 延迟 | 原设想：ASR 原文先上屏、纠错原地替换 | P0 | `commands.rs` / `inject.rs` | **已取消**：LLM 纠错于 0.4.0 移除 |
 | O4 | 注入焦点校验 + UIPI 降级 | 健壮性 | 前台失焦/提权窗口不再静默丢字 | P0 | `inject.rs` | **部分落地**：`snapshot_focus()` + 提权**显式失败**（非降级，符合硬约束） |
 | O5 | 修饰键状态校正 | 健壮性 | 消除丢 keyup 导致的系统卡键 | P0 | `hotkey.rs` | **部分落地**：注入前抬触发键（G46）；丢 keyup 自愈待验证 |
 | O6 | VAD 提前分段 + ASR 预热 | 延迟 | 首段更早吐字，消除首包抖动 | P1 | `vad` / `asr` / `voice.rs` | **部分落地**：启动 warmup 一次；流式分段参数保持 100ms/200ms（G47） |
 | O7 | 热词 biasing | 准确率 | 人名/术语召回显著提升 | P2 | `asr.py` / `store` | **未落地（后续优化）** |
-| O8 | 推理后端自适应 | 性能 | 有 GPU/NPU 自动切 EP，CPU 走 OpenVINO | P1 | `asr.py` / `llm.py` | **未落地（后续优化）** |
+| O8 | 推理后端自适应 | 性能 | 有 GPU/NPU 自动切 EP，CPU 走 OpenVINO | P1 | `asr.py` | **未落地（后续优化）** |
 | O9 | 延迟埋点看板 | 可观测 | 各阶段 P50/P95 运行时可视 | P1 | `trace.rs` / `stats` | **未落地（后续优化）**：`trace`/`bench.py` 是离线口径 |
 | O10 | 历史库加密 / 无痕 | 隐私 | 本地口令加密或一键不写库 | P2 | `store.py` / `crypto` | **部分落地**：`store_text=false` 不写文本；加密未做 |
 | O11 | 模型下载 SHA256 | 安全 | 防篡改，支持离线导入 | P1 | `downloader` / `model_dl.py` | **部分落地**：下载含校验（见 configuration.md）；SHA256 与离线导入待验证 |
 | O12 | 组合键中断白名单 | 体验 | 游戏/IDE/远程桌面不误触发 | P2 | `hotkey.rs` / `config` | **未落地（后续优化）** |
 
 **四阶段实施顺序（设计稿）**：① P0 稳定性 O2+O5+O4 → ② P0/P1 延迟 O1+O3 →
-③ P1 性能/可观测 O6+O8+O9+O11 → ④ P2 增强 O7+O10+O12。
+③ P1 性能/可观测 O6+O8+O9+O11 → ④ P2 增强 O7+O10+O12；O3 已随纠错移除而取消。
 注意 O4 的「提权窗口一律剪贴板降级」与本仓库硬约束「提权目标 MUST 显式失败」冲突，
 落地时须改为显式失败 + toast（见 §4 不变量 5）。
 
@@ -187,7 +188,7 @@ flowchart TB
 |---|---|---|---|
 | Phase 1 | PyO3 跑通 `import xifeng` 并调 `pipeline` 函数 | 同进程调用返回，无 sidecar | **已落地**：`PythonEngine::init` 直接 import `xifeng.pipeline` |
 | Phase 2 | ASR 改 PyO3 直调 | 识别延迟不劣于原值 | **已落地（代码层）**；延迟新基线待重测 |
-| Phase 3 | VAD / 纠错 / SQLite 全走同进程，删除运行时 PythonBridge | 全链路单进程，无管道 | **已落地（代码层）**：Python 侧 422 用例通过；Rust 侧收尾中 |
+| Phase 3 | VAD / SQLite 全走同进程，删除运行时 PythonBridge（原设计还含纠错，已移除） | 全链路单进程，无管道 | **已落地（代码层）**：Python 侧 422 用例通过；Rust 侧收尾中 |
 | Phase 4 | 单一可执行文件替代 PyInstaller + 外部 Core.exe | 干净机器可安装即用 | ✅ 本机已构建 0.4.0 NSIS 安装包并静默重装；干净机器未验证 |
 
 **量化与故障演练**

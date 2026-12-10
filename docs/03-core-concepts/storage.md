@@ -21,9 +21,6 @@ Xifeng 有两类**有结构的东西**：输入历史（数据）与用户设置
   "hotkey": "rctrl",
   "language": "zh",
   "use_itn": "1",
-  "model_correct": "0",
-  "correction_history_limit": "10",
-  "correction_prompt": "项目名写作 Xifeng；技术术语保留英文原文。",
   "store_text": "1",
   "schema_version": 1,
   "threads": "8"
@@ -42,7 +39,7 @@ Xifeng 有两类**有结构的东西**：输入历史（数据）与用户设置
   ——用户手改过的值不该被旧库覆盖。
 
 实现见 `core/xifeng/config.py`（读写 + 迁移）与 `core/xifeng/settings.py`
-（校验 + 类型转换）。纠错上下文、提示词和 ITN 等配置见
+（校验 + 类型转换）。ITN 等配置见
 [配置与模型准备](../02-guides/configuration.md)。
 
 ## 历史：SQLite 表结构
@@ -78,8 +75,8 @@ CREATE TABLE settings (         -- 旧版设置表；0.2.0 起不再写（配置
 );
 ```
 
-> v0.23 起纠错改由本地模型（`correction.py`，G32）完成，新库不再建 `terms` 表，
-> 旧库里的表也不会被删（用户数据不动），只是没有任何代码读写它。
+> `terms` 表是旧版规则纠错的遗留，新库不再建；旧库里的表也不会被删（用户数据不动），
+> 只是没有任何代码读写它。LLM 纠错已于 0.4.0 移除。
 > `settings` 表同理：只读用于一次性迁移，之后不再写。
 
 `history` 上只有 `ts` 索引（查询都是"最近 N 条"和"某时间段聚合"）。
@@ -128,19 +125,18 @@ no-write-up 拒绝（G25），因此先探测可写性再决定。
 删除全部历史：`sqlite3 xifeng.db "DELETE FROM history"` 或删库文件（下次启动自动重建）。
 GUI 的「统计」页用 `Store.prune(keep_days)` 做「保留 N 天」。
 
-## 与纠错层的协作
+## 与后处理层的协作
 
 ```
-ASR 原文 → postprocess.process →（可选）correction.correct + 守卫 → normalize → 注入
-                                        │
-                                        └─ 采纳与否只写进 Trace（fixes / ms_correct），不落文本
+ASR 原文 → postprocess.process → normalize → 注入
 ```
 
-- 数据库**只读提供纠错上下文**：默认取最近 10 条成功注入的非空文本（旧→新，不含当前句），
-  轮数由 `correction_history_limit` 控制；数据库不参与守卫的相似度计算
-- 历史里的 `text` 是**注入后的最终文本**，`clean_text` 是纠错前的清理结果，
+LLM 纠错/改写已于 0.4.0 移除，句级识别直接经 `ime-post` 后处理注入；
+旧的 `correction_history_limit` / `correction_prompt` 仅作配置兼容，不再生效。
+
+- 历史里的 `text` 是**注入后的最终文本**，`clean_text` 是后处理前的清理结果，
   `raw_text` 是 ASR 原文；三级对照都受 `--no-store-text` 约束
-- `store_text=0` 时既不保存三级文本，也不给纠错提供历史；自定义提示词仍只来自 config.json
+- `store_text=0` 时不保存文本，只记录长度与结果
 - 旧库的 `terms` 表保留但不读不写（升级不丢用户数据）
 
 ## CLI
@@ -148,7 +144,7 @@ ASR 原文 → postprocess.process →（可选）correction.correct + 守卫 �
 ```bash
 uv run python run_spike.py --stats                    # 次数 / 成功率 / P50 / P95
 uv run python run_spike.py --history 50               # 最近 50 条
-uv run python run_spike.py --web --tab config          # Web 界面：五页，纠错开关在配置页
+uv run python run_spike.py --web --tab config          # Web 界面：五页，配置页含清理规则/注入方式
 uv run python run_spike.py --no-db --text "呃 你好"    # 完全不碰数据库
 ```
 

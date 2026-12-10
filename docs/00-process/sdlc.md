@@ -53,12 +53,10 @@
 | 切片/重采样 | <5ms | <5ms |
 | ASR（3s 音频，CPU int8） | ~350ms | ~350ms |
 | 文本清理 | <1ms | <1ms |
-| 模型纠错（0.5B Q4，默认关） | 350–1500ms | 350–1500ms |
 | 注入 | ~10ms | ~10ms |
-| **合计** | **≈620ms（纠错关）** | **≈860ms（纠错关）** |
+| **合计** | **≈620ms** | **≈860ms** |
 
-> 纠错默认关：0.5B 输出不稳定（会吞词、会续写），只能靠守卫保证"不改坏"，
-> 不能保证"改对"，所以不作为默认路径（G32）。开启时 P95 可能破 1.5s，由用户显式选择。
+> LLM 纠错/改写功能已于 0.4.0 移除，不再占用延迟预算；句级识别直接经 `ime-post` 后处理注入。
 
 ---
 
@@ -97,12 +95,12 @@ Xifeng/                         # 仓库根只放 AGENTS.md + 代码，文档一
 │   │   └── sdlc.md           # 本文件
 │   ├── 01-overview/          # architecture / latency-budget
 │   ├── 02-guides/            # quickstart / build / model-export
-│   ├── 03-core-concepts/     # pipeline / vad / postprocess / correction / injection
+│   ├── 03-core-concepts/     # pipeline / vad / postprocess / injection
 │   ├── 04-reference/         # ipc-protocol / config / metrics
 │   ├── 05-gotchas.md         # 坑位清单
 │   └── reference/            # 原始素材（闲聊.md）
 ├── core/                   # Python 核（uv 项目）：xifeng/ tests/ tools/ packaging/
-│   ├── xifeng/               # pipeline / bridge / asr / correction / vad / postprocess / config / store
+│   ├── xifeng/               # pipeline / bridge / asr / vad / postprocess / config / store
 │   │                         #   ipc / asr_runtime 为 CLI/测试兼容路径，非运行时架构
 │   ├── tests/                # pytest 用例（422 个）
 │   ├── tools/                # build_ext.py / core_smoke.py / dev-env.cmd
@@ -197,7 +195,7 @@ Xifeng/                         # 仓库根只放 AGENTS.md + 代码，文档一
 |---|---|---|---|---|
 | 1 | 单元/集成 | `cargo test` + `pytest` | 秒级 | 每次改完 |
 | 2 | 延迟基准 | `cargo bench` / `benches/` | 十秒级 | 改音频/推理/注入路径必跑 |
-| 3 | Golden audio 回归 | `./verify.ps1 audio` | 分钟级 | 改 VAD/ASR/纠错/模型必跑 |
+| 3 | Golden audio 回归 | `./verify.ps1 audio` | 分钟级 | 改 VAD/ASR/模型必跑 |
 | 4 | 注入 smoke | `./verify.ps1 inject` | 十秒级 | 改热键/注入必跑 |
 
 ### 回路设计要点
@@ -208,7 +206,7 @@ Xifeng/                         # 仓库根只放 AGENTS.md + 代码，文档一
 - **首次运行先做 warmup**（1s 静音空跑），否则首次 500ms+ 冷启动会污染数据
 
 **② 无音频硬件也能测**
-- 状态机、切片、重采样、纠错全部用 PCM fixture 驱动
+- 状态机、切片、重采样全部用 PCM fixture 驱动
 - 只有"真麦克风采集"依赖硬件，单独隔离成一个手测项
 
 **③ Golden audio 是产品级 eval**
@@ -243,7 +241,7 @@ tests/golden/
 | 类型 | 目的 | 触发 | 判据 |
 |---|---|---|---|
 | **Agent eval** | 验证"给 agent 的配置"还能让它干对活 | 改 `AGENTS.md` / skills / hooks / 换模型 | 20 个真实任务的通过率不降 |
-| **Product eval** | 验证产品指标没坏 | 改 ASR / VAD / 纠错 / 量化 / 模型 | CER、切分准确率、P95 延迟 |
+| **Product eval** | 验证产品指标没坏 | 改 ASR / VAD / 量化 / 模型 | CER、切分准确率、P95 延迟 |
 
 **Agent eval 的任务池**（20 条起，从真实工作中攒）：
 - "给 Injector 加一个失败重试，最多 2 次"
@@ -267,8 +265,8 @@ tests/golden/
 | 里程碑 | 目标 | 完成判据 | 明确不做 |
 |---|---|---|---|
 | **M0 Walking skeleton** | 按住热键 → 录音 → ASR → 注入记事本，全链路打通 | 能连续 10 次正确输入；有 Trace 输出；P95 有数（不设目标） | 不做 VAD、不做纠错、不做 GUI、不做模型切换 |
-| **M1 延迟达标** | 加 VAD + warmup + 规则纠错 | PTT P95 ≤ 800ms；VAD 模式 ≤ 1000ms；golden audio 4 条全过 | 不接 LLM 纠错（规则层后于 v0.23 下线） |
-| **M2 纠错** | 接 Qwen 0.5B + 守卫 | 守卫能拦住删词/大改/解释性输出；默认关；开启时延时可量 | 不做自定义热词、不做自动降级 |
+| **M1 延迟达标** | 加 VAD + warmup | PTT P95 ≤ 800ms；VAD 模式 ≤ 1000ms；golden audio 4 条全过 | 不接 LLM 纠错（历史 M2 方案已于 0.4.0 移除） |
+| **M2 纠错（历史，已移除）** | 曾接 Qwen 0.5B + 守卫；0.4.0 起不再提供 | — | 旧方案已删除，不再作为验收项 |
 | **M3 模型管理与 GUI** | 下载/校验/切换 + 统计面板 | manifest 校验生效；切换后不掉延迟；面板能看到 P50/P95/CER | 不做账号、不做云同步 |
 | **M4 本地可用** | 打包 + 开机自启 + 托盘 | 安装后在新用户目录可用；崩溃可恢复；日志可定位 | 不做签名、不做自动更新 |
 
@@ -332,7 +330,7 @@ tests/golden/
 | 模型文件提交进 git | 仓库废掉 | hook + manifest |
 | 用真实麦克风做自动化测试 | 不可复现、CI 跑不了 | PCM fixture 驱动 |
 | 改 VAD 阈值不跑 golden audio | 静默切错句，很难发现 | 强制 product eval |
-| 纠错失败就当识别失败 | 掩盖真实 CER | 分层记录 ASR 与纠错结果 |
+| 把后处理失败当识别失败 | 掩盖真实 CER | 分层记录 ASR 与后处理结果 |
 | 一次性把 5 个模块一起写 | 出问题无法定位 | 一次一个 crate，先跑通再优化 |
 | 让 agent 顺手"优化"音频线程 | 延迟抖动、偶发爆音 | 音频路径列为受保护，改动需显式说明 |
 
@@ -342,6 +340,6 @@ tests/golden/
 
 1. **把 `Xifeng/docs/reference/闲聊.md` 蒸馏成 `intent.md`**（半页）——135KB 聊天记录不是工件，是原料。
 2. **写 `spec.md` 的 §Interface 段**：Rust→Python 的 `transcribe(pcm: &[i16], sample_rate: u32) -> Result<Transcript, ImeError>`，含超时、错误码、内存所有权。
-3. **立 M0 骨架**：`ime-audio` 能录 → `ime-infer` 能转 → `ime-inject` 能打。先不要 VAD，不要纠错，不要 GUI。
+3. **立 M0 骨架**：`ime-audio` 能录 → `ime-infer` 能转 → `ime-inject` 能打。先不要 VAD，不要 GUI，不要纠错（后续也未再引入）。
 
 > 判据只有一句：**能不能连续 10 次把说的话打进记事本。**

@@ -2,14 +2,16 @@
 
 本文件回答两件事：**普通用户怎么用起来**，**开发者怎么在 5 分钟内把一次语音输入跑通**。
 
-当前交付形态是 **Tauri 壳（`xifeng.exe`）+ Python sidecar（`Xifeng-Core`）**（`plan.md` D14/D16）：
-热键、采集、VAD、后处理、注入、浮窗、托盘都在壳里；Python 只做 ASR 与可选纠错。
-`core/` 放 Python 运行时与源码，`apps/desktop/` 放 Tauri 壳，`crates/` 放 PyO3 扩展。
+当前交付形态（0.4.0）是**单进程**：Tauri/Rust 壳（`xifeng.exe`）通过 PyO3 内嵌 CPython 3.11，
+直接调用 `xifeng.pipeline`；**没有 `Xifeng-Core.exe` sidecar，也没有运行时 NDJSON IPC**
+（`plan.md` D28 取代 D14/D16）。热键、采集、VAD、后处理、注入、浮窗、托盘都在壳里；
+Python 只做 ASR 与可选纠错。`core/` 放 Python 源码，`apps/desktop/` 放 Tauri 壳，
+`crates/` 放 PyO3 扩展。打包与安装验收**待验证**。
 
 ## A. 用安装包（不需要开发环境）
 
-1. 从 [Releases](https://github.com/Topskys/Xifeng/releases) 下载 `溪风_0.2.0_x64-setup.exe`（旧 Release 可能仍使用 `Xifeng_...` 文件名）
-2. 默认安装到 `D:\Program Files (x86)\溪风`（没有 D 盘时回退 `%LOCALAPPDATA%\Programs\溪风`；安装器**默认不带模型**）
+1. 从 [Releases](https://github.com/Topskys/Xifeng/releases) 下载 `Xifeng_0.4.0_x64-setup.exe`（旧 Release 可能仍使用「溪风」显示名；**安装目录名是 `Xifeng`**）
+2. 默认安装到 `D:\Program Files (x86)\Xifeng`（没有 D 盘时回退 `%LOCALAPPDATA%\Programs\Xifeng`；安装器**默认不带模型**）
 3. 按 [配置与模型准备](configuration.md) 准备 ASR 模型；已有目录可在「模型」页添加。图形下载功能仍在开发，VAD/LLM 需手动准备
 4. 打开记事本，**按住右 Ctrl** 说一句，松开
 
@@ -20,12 +22,11 @@
 **除了模型，什么都不用装**——不需要 Python、不需要 Node、不需要 Rust、
 不需要 Visual Studio、不需要 WebView2（Win10/11 一般已自带）。
 
-原因是安装包里已经带了整套 Python 运行时：sidecar `Xifeng-Core.exe` 是
-PyInstaller 打的 onedir，自带 `python311.dll` 解释器与 `_internal/` 里的
-全部依赖（numpy / sherpa-onnx / llama_cpp / PySide 等）。壳（`xifeng.exe`）
-本身是 Rust 静态编译的 exe。
+原因是 0.4.0 把 CPython 3.11 解释器与依赖（numpy / sherpa-onnx / llama.cpp 等）
+**内嵌进同一个 `xifeng.exe` 进程**，由 PyO3 在 Rust 宿主里初始化；不再有独立的
+`Xifeng-Core.exe`。旧口径「sidecar onedir + `_internal/`」是历史形态。
 
-安装包 34.8 MB 就是「壳 + sidecar + 依赖」；唯一要单独下的是**模型**
+唯一要单独下的是**模型**
 （约 239 MB，准备方法见 [配置与模型准备](configuration.md)，或手动放进
 `%LOCALAPPDATA%\Xifeng\models\asr\sensevoice-small-int8\`）。
 
@@ -35,7 +36,7 @@ PyInstaller 打的 onedir，自带 `python311.dll` 解释器与 `_internal/` 里
 
 | 内容 | 位置 | 卸载会删吗 |
 |---|---|---|
-| 程序 | `D:\Program Files (x86)\溪风` | ✅ 卸载器删 |
+| 程序 | `D:\Program Files (x86)\Xifeng`（界面显示「溪风」） | ✅ 卸载器删 |
 | 配置 | `%LOCALAPPDATA%\Xifeng\config.json` | ❌ 保留（可手改） |
 | 历史 / 统计 | `%LOCALAPPDATA%\Xifeng\xifeng.db` | ❌ 保留 |
 | 日志 | `%LOCALAPPDATA%\Xifeng\xifeng.log` | ❌ 保留 |
@@ -72,7 +73,7 @@ uv sync
 uv run pytest
 ```
 
-期望：`374 passed`（2026-11-22，含 Rust/Python parity，需先构建扩展）。
+期望：`390 passed`（2026-12-06，含 Rust/Python parity，需先构建扩展）。
 
 ### 3. 先看文本清理（不需要模型、不打字）
 
@@ -273,8 +274,9 @@ uv run python run_spike.py --autostart off
   （源码 Low 进程回退 `core/.data/xifeng.log`）
 - 只允许一个托盘实例；重复启动会直接退出（命名 Mutex）
 
-> `--tray` 是 Python 侧的调试入口；正式安装版由壳直接拉起 `Xifeng-Core --ipc`，
-> 不再有 Python 语音服务进程（D16）。自启值只写 `HKCU\...\Run\Xifeng`，指向壳 exe。
+> `--tray` / `--ipc` 是 Python 侧的调试与兼容入口；正式安装版**没有 Python 语音服务进程**
+> （D28 单进程：壳内嵌解释器直接调 `xifeng.pipeline`）。自启值只写
+> `HKCU\...\Run\Xifeng`，指向壳 exe。
 
 ## 常见故障
 
@@ -291,6 +293,6 @@ uv run python run_spike.py --autostart off
 
 ## 下一步
 
-- 要出安装包/便携包：`02-guides/packaging.md`（Tauri 壳 + sidecar、发版与检查更新）
+- 要出安装包/便携包：`02-guides/packaging.md`（单进程打包目标待验证、发版与检查更新）
 - 要改壳或扩展：`02-guides/tauri-env.md`、`02-guides/rust-env.md`
 - 要加功能：先看 `00-process/plan.md` 的决策表与 `00-process/sdlc.md`（闸门）

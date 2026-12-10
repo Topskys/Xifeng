@@ -1,0 +1,16 @@
+﻿cargo :     Updating crates.io index
+At line:1 char:161
++ ... ject\workspace\Xifeng; cargo metadata --format-version 1 2>&1 | Out-F ...
++                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Updating crates.io index:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error: failed to select a version for `numpy`.
+    ... required by package `ime-py v0.3.0 (D:\project\workspace\Xifeng\crates\ime-py)`
+versions that meet the requirements `^0.30` are: 0.30.0
+
+package `ime-py` depends on `numpy` with feature `pyo3` but `numpy` does not have that feature.
+note: a required dependency with that name exists, but only optional dependencies can be used as features.
+
+
+failed to select a version for `numpy` which could resolve this conflict

@@ -2,62 +2,81 @@
 
 本文件描述 Xifeng 的进程划分、模块归属与技术选型理由。变更架构前 MUST 先读本文件并同步更新。
 
-> **现行架构（D14 2026-11-09，D16 2026-11-13 定稿）**：**Tauri 壳（Rust）管触发链，
-> Python sidecar 只做推理。**
-> 壳：`WH_KEYBOARD_LL` 热键 → cpal 按需开麦 → 环形缓冲 → 喂送线程 → IPC；松手后
-> `ime-post` 后处理 → `SendInput` 注入。托盘、自启、五页 webview、录音浮窗也在壳里。
-> Python：`--ipc` stdio NDJSON（`asr_begin/feed/end/cancel`），吃 PCM 吐原始文本；
-> 历史/统计由 Python 侧 SQLite 承担（壳经 `session_record` 落一条），设置存外置 JSON。
-> 旧的 Python `--ptt --tray` 语音服务已退役（D16），只保留为源码调试回路。
+> **现行架构（0.4.0，单进程 PyO3 嵌入）**：**Tauri/Rust 单一进程内通过 PyO3 内嵌 CPython 3.11。**
+> 壳在 `setup` 阶段创建 `PythonEngine`（`python_engine.rs`），把 core 包路径注入 `sys.path`，
+> 直接调用 `xifeng.pipeline` 的函数；**运行时不再有 stdio NDJSON IPC，也不再拉起 `Xifeng-Core.exe` sidecar**。
+> 音频由 cpal 回调拷进 SPSC 无锁环形缓冲 → 喂送线程下混/重采样 → 经 numpy 只读视图零拷贝直传 Python；
+> 推理在独立线程（`spawn_blocking`），模型常驻、启动 warmup 一次。
+> 旧的 D14/D16 双进程口径与 150ms 组合键观察窗均为**历史文本**，见 `05-gotchas.md` G40 与
+> `00-process/single-process-migration.md`。
 
 ## 进程模型（现状）
 
 | 进程 | 实现 | 职责 | 崩溃策略 |
 |---|---|---|---|
-| `xifeng.exe` | Tauri 2 + Rust | 热键与 150ms 组合键观察窗、cpal 采集与 drain、`ime-post` 后处理、`SendInput` 注入、录音浮窗、托盘、自启、设置读取 | 崩溃后由自启/用户重新拉起；进程内不持久化会话 |
-| `Xifeng-Core.exe` | Python 3.11（PyInstaller onedir） | SenseVoice ASR、静音裁剪/VAD、可选 Qwen 纠错、SQLite（历史/统计）、JSON 设置、`--web` 调试界面 | 壳检测到退出会显式报错（不静默返回空文本）；下一次会话由壳重新拉起 |
+| `xifeng.exe`（唯一进程） | Tauri 2 + Rust 宿主 + PyO3 内嵌 CPython 3.11 | 热键实时状态机（按下即开麦 + 组合键即时中断）、cpal 采集与 drain、`ime-post` 后处理、`SendInput` 注入、录音浮窗、托盘、自启、设置读取；ASR/VAD/纠错推理经同进程 FFI 调用 | 原生段错误（ONNX/llama）仍会带崩主进程；`catch_unwind`/看门狗属于**后续优化，尚未实现** |
 
-两进程只通过 **stdio NDJSON** 交互（契约见 `03-core-concepts/ipc-contract.md`），
-不共享内存、不开端口（`--web` 调试模式例外，仅绑定 `127.0.0.1:8642`）。
+- 运行时**没有第二个进程**：`py.rs`（旧的 stdio NDJSON 子进程桥）仍留在源码树中，但 `main.rs`
+  未再 `mod py`，不参与运行，仅作历史兼容参考；`core/xifeng/ipc.py`、`asr_runtime.py`、
+  CLI `--ipc` 与相关 pytest 仍在（422 passed），但只是**测试/CLI 兼容路径，不是运行时架构**。
+- 前端管理接口走 Tauri 命令 `py_call`：webview → Rust `spawn_blocking` → `Python::with_gil`
+  内按方法名调用 `xifeng.pipeline.<method>(**kwargs)`，**不是** stdio NDJSON（契约见
+  `03-core-concepts/ipc-contract.md`）。
+
+```mermaid
+flowchart TB
+    subgraph P["xifeng.exe（单一进程）"]
+        direction TB
+        H["Rust 宿主层<br/>WH_KEYBOARD_LL 状态机 · cpal · SPSC 环形缓冲<br/>ime-post · SendInput · 浮窗/托盘/自启"]
+        E["边界层 python_engine.rs<br/>Python::with_gil · 零拷贝 ndarray · 串行化"]
+        Y["嵌入式 Python 层<br/>xifeng.pipeline：VAD · SenseVoice ASR · Qwen 纠错<br/>config.json · SQLite"]
+        H --> E --> Y
+    end
+    M["模型统一根<br/>%LOCALAPPDATA%\\Xifeng\\models"]
+    U["目标应用光标"]
+    D["用户数据<br/>config.json · xifeng.db · xifeng.log"]
+    Y --> M
+    Y --> D
+    H -->|"注入"| U
+```
 
 ## 壳内模块（`apps/desktop/src-tauri/src/`）
 
 | 文件 | 职责 | 关键约束 |
 |---|---|---|
-| `hotkey.rs` | `WH_KEYBOARD_LL` 钩子；左右互斥；`pressed`/`drain_presses`；忽略带魔数的自家注入 | 回调内不加锁、不做 IO（G20） |
-| `voice.rs` | 编排：按下 → 观察窗 → 弹浮窗 ∥ `mic.start()` → 录音循环 → drain → `asr_end` → `ime-post` → 注入 → `session_record` | 浮窗与开流并行（D20）；组合键判定回传（G42） |
+| `hotkey.rs` | `WH_KEYBOARD_LL` 钩子；左右互斥；实时状态机（按下即开麦、组合键即时中断）；忽略带魔数的自家注入 | 回调内不加锁、不做 IO（G20）；150ms 观察窗已由用户删除 |
+| `voice.rs` | 编排：按下 → 弹浮窗 ∥ `mic.start()` → 录音循环 → drain → 喂送线程 → `PythonEngine.transcribe` → `ime-post` → 注入 → `session_record` | 浮窗与开流并行（D20）；组合键即时中断；`FEED_INTERVAL_MS=100ms` 流式喂送 |
 | `inject.rs` | 焦点快照、`build_events`、SendInput(UNICODE)、剪贴板兜底、提权拒绝 | UTF-16 码元；换行 `VK_RETURN`（G2/G3/G7/G13） |
-| `py.rs` | sidecar 生命周期、NDJSON 读写、单次 RPC 超时、`env_compat` | stderr 按 UTF-8 读行（G43）；`VOICEIME_*` 只读兼容 |
-| `tray.rs` | 托盘两项：显示主界面 / 退出 | 不起第二个实例 |
+| `python_engine.rs` | 嵌入解释器生命周期；`init` 注入 `sys.path` 并 `pipeline.initialize` + warmup；`transcribe`/`correct`/`status_json`/`settings_json`/`record_session`/`shutdown` | 推理在调用线程（`spawn_blocking`/feeder），**不得在音频回调里调用**；禁止 `allow_threads(with_gil(...))` |
+| `main.rs` / `commands.rs` | 窗口、Tauri 命令注册、setup 初始化；`py_call`（管理接口透传）、`on_utterance`、`get_engine_status` | `py_call` 经 PyO3 直接调 `xifeng.pipeline`，无管道 |
+| `ui.rs` / `tray.rs` | 无边框窗口与浮窗（`?window=overlay`）；托盘两项：显示主界面 / 退出 | 不起第二个实例 |
 | `autostart.rs` | 写 `HKCU\...\Run\Xifeng`，删旧值 `VoiceIME` | 只写 HKCU，免 UAC |
-| `main.rs` | 窗口（主界面 + `?window=overlay`）、命令注册、启动预热 | 模式切换在**下一次会话**生效 |
+| `py.rs` | **遗留**：旧 stdio NDJSON 子进程桥，已不在 `main.rs` 的 `mod` 列表 | 非运行时架构；不要据此写"现行架构是双进程" |
 
 ## Python 侧模块（`core/xifeng/`）
 
 | 文件 | 职责 | 说明 |
 |---|---|---|
-| `ipc.py` | NDJSON 方法表与分发（`asr_begin/feed/end/cancel`、`bootstrap`、`settings_*`、`correct`、`session_record`、`check_update` …） | 与 `webgui.Api` 一一对应 |
-| `asr_runtime.py` | sidecar 会话：收 PCM → 裁剪/VAD → 解码 → 返回原始文本 | 不做后处理（后处理在壳） |
-| `asr.py` | sherpa-onnx / SenseVoice 适配（mock / auto 兜底） | 独立线程推理 |
+| `pipeline.py` | **现行入口**：供 PyO3 直接 import 的顶层函数（`initialize`/`transcribe_audio`/`correct_text`/`status_json`/`get_engine_status`/`get_settings_json`/`update_config`/`set_language`/`session_record`/`shutdown`） | 模型常驻、启动 warmup 一次；管理接口返回 JSON 字符串，`session_record` 返回 dict |
+| `bridge.py` | 零拷贝音频桥：`wrap_pcm_i16(raw, sample_rate)` 用 `np.frombuffer(raw, "<i2")` 返回只读视图 | 无 `astype`/`tobytes` 整段复制；i16→f32 归一化在 `asr.transcribe` 内部完成 |
+| `asr.py` | sherpa-onnx / SenseVoice 适配（mock / auto 兜底） | 独立线程推理；语言显式指定，换语言重建 recognizer |
 | `correction.py` | 本地 Qwen2.5-0.5B + 最近历史/自定义提示词 + 守卫（默认关，G32） | 历史/提示词来自 config.json；输出必须先过 `check` |
 | `vad.py` | 能量/Silero VAD 与首尾裁剪，按**整句**调用一次 | 基准实现；热点可走 `xifeng_rs` |
-| `postprocess.py` | 幻觉/语气词/归一化，纯 Python 基准 | 与 `crates/ime-post` 逐字节等价（parity 测试） |
-| `store.py` | SQLite：历史 / 统计（G25） | 库在 `%LOCALAPPDATA%\Xifeng\xifeng.db` |
-| `config.py` | 外置 JSON 配置读写 + 旧 SQLite 设置迁移 | 文件在 `%LOCALAPPDATA%\Xifeng\config.json` |
+| `postprocess.py` | 幻觉/语气词/归一化，纯 Python 基准 | 与 `crates/ime-post` 逐字节等价（parity 测试）；注入前实际由 Rust `ime-post` 执行 |
+| `store.py` | SQLite：历史 / 统计（G25） | 库在 `%LOCALAPPDATA%\Xifeng\xifeng.db`，由 `paths.db_path()` 解析 |
+| `config.py` / `settings.py` | 外置 JSON 配置读写（原子写、坏文件备份、旧库迁移）与校验 | 文件在 `%LOCALAPPDATA%\Xifeng\config.json`，是设置的唯一真源 |
 | `paths.py` | 数据/模型目录解析，旧 `VoiceIME` 迁移（D21/G43） | `XIFENG_*` 环境变量 |
-| `webgui.py` | HTTP 调试界面 + `check_update`（GitHub latest release） | 只绑 `127.0.0.1` |
-| `settings.py` / `autostart.py` / `applog.py` | 设置校验、源码调试用自启、日志 | 壳侧各有对应实现 |
+| `ipc.py` / `asr_runtime.py` / `webgui.py` | **遗留兼容**：NDJSON 方法表与分发、会话运行时、HTTP 调试界面 + `check_update` | 仅 CLI/测试/`--web` 调试路径；运行时不走 |
 
-`--gui`（tkinter 四页）与 `--tray` 仍可用，仅作源码调试；安装版不经过它们。
+`--gui`（tkinter）/ `--tray` / `--ipc` 仍可用，仅作源码调试与兼容验证；安装版不经过它们。
 
-### 配置与语言（0.2.0）
+### 配置与语言（0.4.0 沿用 0.2.0 口径）
 
 - **设置外置成 JSON**：`config.py` 负责原子读写、坏文件备份、旧库迁移；
   `settings.py` 只管校验与类型转换。用户在配置页就能看到文件路径并直接编辑。
-- **识别语言可切换**：`settings.language` ∈ {zh, en, ja, ko, yue}。
+- **识别语言显式指定**：`settings.language` ∈ {zh, en, ja, ko, yue}，绝不静默退回 `auto`。
   语言是 sherpa recognizer 的**构造参数**，改了必须重建模型（数秒）——
-  `settings_save` 会自动调一次 IPC `set_language` 完成重建，用户不必手动操作。
-  必须显式指定：G22 记录过 `auto` 会把普通话判成粤语（CER 57% → 0%）。
+  保存时经 `pipeline.set_language` / `update_config` 重建（G22：`auto` 会把普通话判成粤语）。
 - **ITN 默认开启**：`use_itn` 是 recognizer 构造参数，与语言/线程/模型目录一样保存时重建。
 - **纠错上下文可配置**：`correction_history_limit`（默认 10）和 `correction_prompt`
   只在 config.json 编辑；安全底线不可覆盖，`store_text=0` 时不读取历史。
@@ -65,33 +84,54 @@
 
 ## 线程模型
 
-```
-壳主线程   ─ Tauri 事件循环（热键回调、窗口、IPC 调用）
-音频回调   ─ cpal：只把一块 PCM 拷进 SPSC 环形缓冲（禁止 IO/锁/日志/推理）
-喂送线程   ─ 环 → 20ms 块 → base64 → asr_feed（会话中）
-注入路径   ─ ime-post → SendInput 序列（块间 5ms）/ 剪贴板兜底
-Python 侧  ─ 单进程：asr_end 内同步裁剪/VAD/解码；纠错在独立线程；DB 访问走同一进程
+```mermaid
+flowchart LR
+    subgraph T["xifeng.exe 内的线程"]
+        A["Tauri 主线程<br/>事件循环 / 窗口 / 命令"]
+        K["钩子线程<br/>WH_KEYBOARD_LL<br/>只投递状态"]
+        C["音频回调<br/>只拷贝 PCM 入 SPSC<br/>禁 IO/锁/日志/推理"]
+        F["喂送线程<br/>下混/重采样 → ndarray → 推理"]
+        B["spawn_blocking<br/>管理接口 / on_utterance"]
+        O["注入路径<br/>ime-post → SendInput"]
+    end
+    C --> F --> O
+    K --> F
+    B --> O
+    A -.->|"py_call"| B
 ```
 
 约束：
 
-- 音频回调里 MUST NOT 持锁等待、MUST NOT 调用 Python
-- 推理 MUST 在独立线程；壳侧不得在等 IPC 时阻塞音频回调
-- 同一时刻只允许一个语音会话；设置热更在会话之间生效（构造参数类
-  ——语言/线程数/模型目录——在保存时立即重建，见 D24）
+- 音频回调里 MUST NOT 持锁等待、MUST NOT 调用 Python、MUST NOT 做 IO/日志/推理
+- 推理 MUST 在独立线程（`spawn_blocking` 或喂送线程），绝不在音频回调里调用 ASR
+- **GIL 纪律**：PyO3 调用 Python 期间必须持 GIL（`Python::with_gil`），真正让出 GIL 的范围
+  由 C 扩展（numpy / sherpa-onnx / llama.cpp）自己释放；禁止把 `allow_threads` 与 `with_gil`
+  嵌套成"看似释放、实则没放"的写法
+- 同一时刻只允许一个语音会话；设置热更在会话边界生效（构造参数类
+  ——语言/线程数/模型目录/ITN——在保存时立即重建，见 D24/D25）
 - 常驻麦克风（`resident_mic`，默认关）是唯一允许跨会话保留音频流的形态：
   闲置期由**写入闸门**（原子布尔，回调里无锁读）挡住缓冲，会话边界 `clear()`
+
+### 崩溃风险（不是已实现的隔离）
+
+单进程共享地址空间：ASR/纠错底层 C/C++ 段的原生段错误会直接带崩主进程（界面与语音一起挂）。
+`catch_unwind` 只能兜 Rust panic，**兜不住原生段错误**；超时看门狗、冷路径子进程混合形态
+属于**后续优化方向**，当前**尚未实现**，不要写成已有兜底。
 
 ## 数据流（一次输入）
 
 ```
-热键按下 → cpal 开流 → 环形缓冲 → 喂送线程 → asr_begin/asr_feed
-  松手 → drain 120ms → asr_end →（Python：裁剪/VAD + SenseVoice 解码）
-  → 原始文本 →（可选）correct + 守卫 → ime-post（壳）
-  → SendInput(UNICODE) 注入 → session_record → SQLite / 日志 / GUI
+热键按下（状态机即时判定，无 150ms 观察窗）
+  → cpal 开流 → 环形缓冲 → 喂送线程（下混/重采样）
+  → PythonEngine.transcribe（i16 LE bytes → np.frombuffer 只读视图 → pipeline.transcribe_audio）
+  → 原始文本 → ime_post::process（Rust）
+  → 可选 Qwen 纠错（G32 守卫，Rust 再校验一次）
+  → snapshot_focus() 焦点校验 → inject_ex（UNICODE / 换行 VK_RETURN / 剪贴板兜底恢复）
+  → pipeline.session_record → xifeng.db / 日志（只记长度与 outcome）
 ```
 
-空结果不注入；提权目标显式失败；日志只记长度与 outcome。
+空结果不注入；提权目标显式失败；日志只记长度与 outcome。流式模式按 `FEED_INTERVAL_MS=100ms`
+喂送、Python 侧每 `STREAM_EVAL_EVERY_FRAMES=200ms` 评估一次（参数未随单进程改造改变，见 G47）。
 
 ## 技术选型（已定，变更需评审）
 
@@ -100,7 +140,7 @@ Python 侧  ─ 单进程：asr_end 内同步裁剪/VAD/解码；纠错在独立
 | ASR | SenseVoice-Small ONNX int8 | 中文强、自带标点/ITN、CPU RTF≈0.07 | Paraformer、Faster-Whisper |
 | VAD | Silero v5（`xifeng/vad.py`，可走 `xifeng_rs`） | 按句调用一次，不进音频回调 | FSMN-VAD、纯能量 |
 | 纠错 | Qwen2.5-0.5B GGUF Q4（本地）+ 守卫 | CPU 热身后 0.35–1.5s/句，可整段关掉；守卫兜住小模型乱改 | GLM-Edge、云 API |
-| 桥接 | 壳 ↔ Python：stdio NDJSON | 无端口、无序列化框架；IPC 契约可测 | Named Pipe、gRPC |
+| 桥接 | **PyO3 同进程 FFI**（`python_engine.rs` → `xifeng.pipeline`） | 无管道、无 JSON/base64 往返；ndarray 只读视图零拷贝 | 遗留 stdio NDJSON（仅 CLI/测试）；Named Pipe、gRPC |
 | 进程内热点 | PyO3（`xifeng_rs`：`ime-post` / `ime-vad`） | 零序列化开销，Python 保留等价基准 | 纯 Python |
 | GUI | Tauri 2 内嵌 webview（五页） | 与壳同进程，无需本地端口；React 复用 | Edge `--app` + HTTP（仅调试） |
 | 音频 | cpal + SPSC 环形缓冲 | 成熟、`play→首回调` 17–24ms | PortAudio（旧栈 95–376ms） |
@@ -110,9 +150,9 @@ Python 侧  ─ 单进程：asr_end 内同步裁剪/VAD/解码；纠错在独立
 
 ## VAD 为什么按句做，而不是 30ms 流式
 
-流式 VAD 每 30ms 一次，一天几千次调用；跨进程/跨语言边界的固定开销会吃掉预算，
-还会让音频链路依赖另一个进程的存活。当前实现是在 `asr_end` 里对**整段音频**做一次
-VAD 与首尾裁剪（O(n)，毫秒级），足够解决"长静音幻觉"和"首尾空白"。
+流式 VAD 每 30ms 一次，一天几千次调用；跨语言边界的固定开销会吃掉预算。当前实现是在
+一次会话内对整段音频做 VAD 与首尾裁剪（O(n)，毫秒级），足够解决"长静音幻觉"和"首尾空白"。
 
 如果将来要"边录边切句"（流式上屏），VAD MUST 留在壳里跑 `crates/ime-vad`
-（算法与 Python 基准等价，有 parity 测试），MUST NOT 每 30ms 发一次 IPC。
+（算法与 Python 基准等价，有 parity 测试）；当前流式参数保持
+`FEED_INTERVAL_MS=100ms` / `STREAM_EVAL_EVERY_FRAMES=200ms` 不变，见 G47。

@@ -799,7 +799,7 @@ ModuleNotFoundError: No module named 'tkinter'
 [PYI-39324:ERROR] Failed to execute script 'run_spike'
 ```
 
-**根因**：为了减小体积加了 `--exclude-module tkinter`（IPC 模式确实不弹浮窗），
+**根因**：为了减小体积加了 `--exclude-module tkinter`（历史 IPC 模式确实不弹浮窗），
 但 `xifeng/popup.py` 在**模块顶层**就 `import tkinter`，而 `run_spike.py`
 无条件 `import popup`。于是不管走哪条路径，导入链都会踩到它。
 
@@ -827,7 +827,7 @@ cargo 无法覆盖/删除它。与「构建前停托盘进程（占 `Xifeng.exe`
 
 ```bash
 taskkill //F //IM xifeng.exe
-taskkill //F //IM Xifeng-Core.exe 2>/dev/null   # 壳拉起的核心也要一起收
+taskkill //F //IM Xifeng-Core.exe 2>/dev/null   # 历史双进程形态才需要；0.4.0 单进程无此进程
 ```
 
 **教训**：每次 `tauri build` / `build.py` 之前，先确认上一轮的产物进程已退出；
@@ -927,7 +927,12 @@ Python 基准与 `crates/ime-vad` 同步（本例 Rust 侧同样加了两个字�
 
 ## G40 热键：左右 Ctrl 互斥，组合键必须"完全不触发"
 
-**症状**（2026-11-14，单击触发版）：
+> ⚠ **历史文本已过时/待同步（D28 / 0.4.0）**：本文下方描述的 **150ms 观察窗（`COMBO_GUARD_MS=150`）
+> 已由用户主动删除**，改为「按下即开麦 + 组合键即时中断」的实时状态机。这是**设计变更，不是违规**，
+> 不要恢复观察窗、也不要把它列为回退项。左右互斥、焦点快照校验、提权显式失败仍保留。
+> 现行口径见 `00-process/plan.md` D28、`single-process-design.md` §5.1 与 `llms.txt`。
+
+**症状**（2026-11-14，单击触发版，历史）：
 
 - 设置里选「左 Ctrl」后，按**右** Ctrl 照样冒浮窗——"设置哪一侧"形同虚设。
 - `Ctrl+C` / `Ctrl+V` 会闪一下浮窗；播放空会话（空文本不注入，但麦克风被开了一下）。
@@ -978,7 +983,7 @@ Python 基准与 `crates/ime-vad` 同步（本例 Rust 侧同样加了两个字�
 | `default_input_device()` + `default_input_config()` | 3–11ms | 5–11ms | 30–249ms |
 | `build_input_stream()`（`IAudioClient::Initialize`） | **73–150ms** | **454–533ms** | **671–868ms** |
 | `stream.play()` | 0ms | 0ms | 0ms |
-| 150ms 组合键观察窗（G40）剩余部分 | ~45ms | ~0ms | ~0ms |
+| 150ms 组合键观察窗（G40，**已删除；此为历史测量**） | ~45ms | ~0ms | ~0ms |
 | `overlay.show()` 本身 | 0ms | 0–1ms | 0–1ms |
 | **按下 → 浮窗可见** | **161–192ms** | **~510ms** | **~910ms** |
 
@@ -1021,10 +1026,11 @@ VAD 的 `head_pad_ms` 也救不了（那段音频根本不存在）。要彻底�
 （`platform/mod.rs`：`pub struct Stream(StreamInner, NotSendSyncAcrossAllPlatforms)`），
 流必须在创建它的线程里持有。所以并行的是**弹窗这一路**，不是开流那一路。
 
-**实现**：按下瞬间起一个弹窗线程，等到 `t_down + COMBO_GUARD_MS` 后自己判一次
-组合键（`down_except` + `drain_presses`）与是否仍按住；通过就 `emit(theme) + show()`。
-主线程同一时刻 `mic.start()`。两条线的汇合点在 `popup.join()`：弹窗线程的
-`drain_presses` 是**取走**语义，它判定出的"组合键"必须回传，否则主线程会漏判。
+**实现（历史口径；0.4.0 已删除观察窗）**：原方案是按下瞬间起一个弹窗线程，等到
+`t_down + COMBO_GUARD_MS` 后自己判一次组合键（`down_except` + `drain_presses`）与是否仍按住；
+通过就 `emit(theme) + show()`。现行改为**按下即开麦 + 组合键即时中断**的状态机，弹窗仍与开流并行；
+汇合点的判定回传纪律不变：`drain_presses` 是**取走**语义，判定出的"组合键"必须回传，
+否则主线程会漏判。
 
 **实测（便携壳 + SendInput，外部 `Stopwatch` 观测窗口可见）**：
 
@@ -1044,11 +1050,12 @@ D19 当时否决的是"替所有人常驻"）。
 
 **教训**：
 1. 交互里"慢"要先分清是**物理成本**还是**串行浪费**。这里 450–800ms 是物理成本，
-   但把它摆在 `show()` 前面是纯粹的实现浪费——并行后用户感知直接回到观察窗的 150ms。
+   但把它摆在 `show()` 前面是纯粹的实现浪费——并行后用户感知直接回到观察窗的 150ms
+   （观察窗已在 0.4.0 删除，此处为历史时序说明）。
 2. 跨线程共享"按键判定"时，注意 `drain_presses` 的取走语义：判定结果要么回传，
    要么只让一个线程消费，否则组合键会漏判（G40 的防线会静默失效）。
 
-## G43 改名别只改字符串：`%LOCALAPPDATA%` / 注册表 / sidecar 名都是用户数据契约
+## G43 改名别只改字符串：`%LOCALAPPDATA%` / 注册表 /（历史）sidecar 名都是用户数据契约
 
 **背景**（D21，2026-11-16 用户决策）：项目由 `VoiceIME` 全量改名为 **Xifeng**（溪风）。
 改名看起来是查找替换，实际有三类"看不见的契约"：
@@ -1056,8 +1063,9 @@ D19 当时否决的是"替所有人常驻"）。
 1. **磁盘路径**：`%LOCALAPPDATA%\VoiceIME\{xifeng.db,models,*.log}` —— 直接改默认值，
    老用户的历史、设置、228MB 模型全部"消失"（应用会安静地新建一个空库）。
 2. **注册表**：`HKCU\...\Run\VoiceIME` —— 只改新值名，旧值还在，开机跑两个实例。
-3. **sidecar 名**：壳按文件名认 Python 核（`Xifeng-Core.exe`），改名后路径找不到，
-   表现为"启动即无语音"，且错误只在一行日志里。
+3. **sidecar 名**（历史口径，0.4.0 单进程已无运行时 sidecar）：旧壳按文件名认 Python 核
+   （`Xifeng-Core.exe`），改名后路径找不到，表现为"启动即无语音"，且错误只在一行日志里。
+   现行壳用 `resolve_core_dir()` 找 `core/xifeng/pipeline.py`，不再按进程名定位。
 
 **映射表（一次改全）**：
 
@@ -1066,7 +1074,7 @@ D19 当时否决的是"替所有人常驻"）。
 | 产品/显示名 | VoiceIME | **Xifeng**（溪风） |
 | Tauri productName / identifier | VoiceIME / com.voiceime.app | Xifeng / com.xifeng.app |
 | 壳 exe | voiceime-tauri.exe | xifeng.exe |
-| Python 核 | VoiceIME-Core | Xifeng-Core |
+| Python 核（历史 sidecar 名） | VoiceIME-Core | Xifeng-Core（0.4.0 不再拉起） |
 | 数据目录 | `%LOCALAPPDATA%\VoiceIME` | `%LOCALAPPDATA%\Xifeng` |
 | SQLite / 日志 | voiceime.db / voiceime.log | xifeng.db / xifeng.log |
 | 自启值 | `Run\VoiceIME` | `Run\Xifeng` |
@@ -1102,7 +1110,7 @@ Python 就正常）。所以迁移/落盘类验证 MUST 用 **复制到仓库外
 
 **踩坑（2026-11-17 二次实测）**：迁移日志写在 `ipc_mode()` 之前，而 Windows 下
 stderr 默认是 gbk；壳按 UTF-8 逐行读，第一行中文就 `stream did not contain valid UTF-8`，
-**整条 sidecar 诊断管道当场断流**（语音本身不受影响，但后续错误全看不见）。
+**整条 sidecar 诊断管道当场断流**（语音本身不受影响，但后续错误全看不见）。**该诊断管道属历史双进程形态；0.4.0 单进程无此管道。**
 修法：`main()` 里先看 `args.ipc`，把 `sys.stderr` 提前 reconfigure 成 UTF-8，
 不能等进 `ipc_mode()` 才设。
 
@@ -1281,8 +1289,9 @@ index=… outcome=…`、`[stream] 后处理丢弃/为空 index=…` 三类日�
 「历史」页和「统计」页都看不到这次输入。查 `%LOCALAPPDATA%\Xifeng\xifeng.db`
 的 `history` 表，最后一条记录停在几个小时前——中间那几次流式会话**一条都没落库**。
 
-**根因**：`voice.rs` 的会话记账（`bridge.call("session_record", …)`）写在
-**非流式分支内部**。流式分支在注入后直接结束，从不走那行代码。
+**根因**：`voice.rs` 的会话记账写在**非流式分支内部**（旧代码写作
+`bridge.call("session_record", …)`，即当时的 NDJSON 桥；0.4.0 单进程为
+`pipeline.session_record`，问题机制相同）。流式分支在注入后直接结束，从不走那行代码。
 
 不是"忘了加一行"那么简单——流式的注入**散落在两个线程、两处代码**：
 

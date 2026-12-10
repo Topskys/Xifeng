@@ -53,8 +53,8 @@ pnpm --filter @xifeng/desktop tauri info
 
 ```powershell
 # 仓库根执行（pnpm workspace 根脚本会转给 apps/desktop）
-pnpm tauri:dev      # 开窗口 + 拉起 Python 子进程（热重载）
-pnpm tauri:build    # 出 NSIS 安装包
+pnpm tauri:dev      # 开窗口 + 内嵌 Python 引擎（setup 阶段初始化，无子进程）
+pnpm tauri:build    # 出 NSIS 安装包（0.4.0 单一可执行文件目标，待验证）
 ```
 
 CLI 版本：`@tauri-apps/cli 2.12.4`（**pnpm 装，不要用 npm**，仓库已有 `pnpm-lock.yaml`）。
@@ -81,13 +81,12 @@ NSIS 不是 Node 包，**装不了** `pnpm add`。它是原生 `makensis.exe`，
 
 ## 与 PyInstaller 的关系
 
-两条线并存，不冲突：
+- **现行运行时（0.4.0）**：`apps/desktop/src-tauri` 单进程，PyO3 内嵌 CPython，直接调
+  `xifeng.pipeline`；无 Python 子进程、无 stdio NDJSON。
+- **遗留/兼容**：`packaging/build.py` 仍用于单独交付 Python 运行时；`build_core.py`
+  是遗留 core 资源脚本（旧口径产出 `Xifeng-Core.exe` onedir，不再被壳拉起）。
 
-- **当前可交付**：`packaging/build.py`（PyInstaller onedir，145MB）
-- **迁移中**：Tauri 壳 + Python 子进程（`src-tauri/`）
-
-Tauri 路线完整后，PyInstaller 可只作为"Python 核心的便携打包器"保留，或整体退役。
-迁移方案见 `docs/00-process/plan.md` 的 D14。
+迁移决策见 `docs/00-process/plan.md` D28；打包状态见 `02-guides/packaging.md`（待验证）。
 
 ## 大坑：WebView2 创建失败 `HRESULT 0x800700AA`
 
@@ -108,18 +107,19 @@ WebView2 error: WindowsError(Error { code: HRESULT(0x800700AA), message: "请求
 $env:WEBVIEW2_USER_DATA_FOLDER = "<repo>\.cache\rust-temp\wv2"
 ```
 
-设了之后窗口正常打开（标题 `Xifeng`），Python 子进程也随之启动。
+设了之后窗口正常打开（标题 `Xifeng`），内嵌 Python 引擎也随之初始化（不会看到 `python.exe` 子进程）。
 
 **验证成功的完整命令**：
 
 ```powershell
 core\tools\dev-env.cmd                      # 已含 WEBVIEW2_USER_DATA_FOLDER
 cd apps\desktop\src-tauri
-$env:XIFENG_PYTHON = "D:\project\workspace\Xifeng\core\.venv\Scripts\python.exe"
+$env:XIFENG_CORE_DIR = "D:\project\workspace\Xifeng\core"   # 可选：指定内嵌包路径
 .\target\release\xifeng.exe
 ```
 
-判据：窗口标题出现 `Xifeng`，且 `Get-Process python` 能看到子进程。
+判据：窗口标题出现 `Xifeng`；stderr 出现 `[shell] setup` 与引擎初始化日志，
+`Get-Process xifeng` 只有**一个**进程（不应有 `python.exe` / `Xifeng-Core.exe` 子进程）。
 
 ## 目录布局（重要）
 

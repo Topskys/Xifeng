@@ -1,8 +1,10 @@
 # AGENTS.md — Xifeng
 
-本地语音输入法。**Tauri/Rust 壳 + Python 推理 sidecar** + SenseVoice ASR；
-PyInstaller 用于打包 Python sidecar（决策见 `docs/00-process/plan.md` D14/D16）。
-**端到端 P95 ≤ 1500ms 是硬指标**（历史实测 P95 582ms；新测必须先判环境可信度）。
+本地语音输入法。**Tauri/Rust 单进程 + PyO3 内嵌 CPython 3.11** + SenseVoice ASR（D28）。
+运行时不再有 Python sidecar / stdio NDJSON；`ipc.py`、`--ipc` 仅作 CLI/测试兼容路径保留。
+打包资源固定为 `core/py/`（python311.dll + Lib + site-packages）+ `core/xifeng/`，
+PyInstaller 脚本（`packaging/build.py` / `build_core.py`）保留但不再产出运行时进程。
+**端到端 P95 ≤ 1500ms 是硬指标**（历史双进程实测 P95 582ms；新测必须先判环境可信度）。
 
 ## 命令
 
@@ -10,7 +12,7 @@ PyInstaller 用于打包 Python sidecar（决策见 `docs/00-process/plan.md` D1
 # Python 命令在 core/ 下执行（uv 管理环境，Python 3.11，镜像已配清华源）
 cd core
 uv sync                                  # 首次/依赖变更后
-uv run pytest                            # 单测（2026-11-22：374 个，约 50s）
+uv run pytest                            # 单测（2026-12-10：422 个，约 112s）
 uv run python tools/build_ext.py --release # 编译 Rust 扩展（debug 比 numpy 慢，默认用 release）
 uv run python run_spike.py --help        # 手动跑一次
 uv run python bench.py --n 20            # 输出各阶段 P50/P95（自动判环境档位）
@@ -76,10 +78,13 @@ cargo build -p ime-py --release          # 只编译扩展，不装进 venv
 ## 架构
 
 ```
-Tauri 壳(Rust): hotkey(WH_KEYBOARD_LL) → voice(编排: cpal 按需开麦→SPSC 环形缓冲→喂送线程)
-        → asr IPC(SenseVoice, Python 运行时) → post(ime-post Rust) → inject(SendInput)
+单一进程（xifeng.exe）：
+Rust 宿主: hotkey(WH_KEYBOARD_LL 实时状态机) → voice(编排: cpal 按需开麦→SPSC 环形缓冲→喂送线程)
+        → PythonEngine(PyO3) → post(ime-post Rust) → inject(SendInput)
         托盘/自启/浮窗(webview)/设置读取 都在壳里
-Python: 仅 ASR/纠错推理运行时（--ipc stdio NDJSON，asr_begin/feed/end/cancel）
+内嵌 Python: xifeng.pipeline.initialize/transcribe_audio/correct_text/status_json/
+        get_settings_json/session_record/shutdown；PCM 以 numpy 只读视图零拷贝传入。
+        推理在 feeder/spawn_blocking 线程；音频回调只做「拷贝→入环」。
 ```
 
 D16 后：触发链在壳里，**Python --ptt --tray 语音服务已退役**（spawn_voice_service 已删）；
@@ -88,7 +93,7 @@ D16 后：触发链在壳里，**Python --ptt --tray 语音服务已退役**（s
 已知限制：设置热更分两类（D24/D25）——**构造参数**（语言/线程数/模型目录/ITN）在保存时
 经 `AsrRuntime.apply_settings` 立即重建 recognizer；**其余项**在下一次语音会话
 边界生效（会话中段不变）；纠错（LLM）与
-统计/历史已走 IPC（correct/session_record）；G7 提权目标已接反馈链
+统计/历史经 PyO3 直调（correct_text/session_record），不再走 IPC；G7 提权目标已接反馈链
 （voice://elevated → 主窗口 toast）；voice_test 仅 debug/e2e 构建可用。
 纠错上下文与自定义提示词只经 config.json 配置（`correction_history_limit` /
 `correction_prompt`），不新增界面编辑器；`store_text=false` 时不读取历史。
@@ -113,13 +118,14 @@ Python 签名 ↔ Rust 的转接。Python 侧保留纯 Python 基准实现，两
 - 不要指望 VAD 只留 60ms padding —— Silero 起音判定有 100–250ms 延迟，
   首段 MUST 额外留 300ms，否则第一个音节的起音被切（「你好喂」→「好喂」，G39）
 - 不要再提供"左右均可"的热键 —— 左右 MUST 互斥（默认右 Ctrl），旧值
-  `ctrl`→右、`shift`→左；组合键（Ctrl+C）MUST 在 150ms 观察窗内静默丢弃，
-  不许靠录音循环事后作废（那时浮窗/开麦/ASR 会话已经发生，G40）
+  `ctrl`→右、`shift`→左；**150ms 组合键观察窗已由用户主动删除**（D28），
+  现为「按下即开麦 + 组合键当帧中断」状态机，不要再恢复观察窗。
+  历史依据 G40 文本已过时，以 `docs/00-process/plan.md` D28 为准
 - 不要把"浮窗慢"当成麦克风授权问题 —— Windows 没有按应用的授权弹窗，慢在
   `build_input_stream`（引擎空闲 >5s 就被回收：热 120–150ms、冷 450–800ms，G41）
-- 弹窗 MUST 与开流**并行** —— 观察窗一过就 `show()`，禁止串行等 `mic.start()`
+- 弹窗 MUST 与开流**并行** —— 热键按下即 `show()`，禁止串行等 `mic.start()`
   返回（那是把 450–800ms 摆在用户面前）；`popup.join()` 回传的"组合键"判定
-  必须采纳，`drain_presses` 是取走语义，不回传会让 G40 的防线静默失效（G42）
+  必须采纳，`drain_presses` 是取走语义，不回传会让组合键中断静默失效（G42）
 - 不要松手立刻关流 —— 会丢最后 150–300ms，必须 `drain_ms`（G23）
 - 不要在托盘菜单里起 tkinter —— 主界面是 Web（`--web --tab`），`--gui` 只是旧版兜底
 - 不要按次加载模型 —— 模型常驻，启动 warmup 一次

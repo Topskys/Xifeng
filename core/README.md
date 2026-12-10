@@ -1,7 +1,8 @@
 # core —— Python 核（产品里的推理运行时）
 
-不再是"用完就扔的验证件"：交付形态现为 **Tauri 壳（`xifeng.exe`）+ Python sidecar（`Xifeng-Core`）**
-（`docs/00-process/plan.md` D14/D16），本目录是 Python 核的源码与工具所在。
+不再是"用完就扔的验证件"：交付形态为 **Tauri 单进程（`xifeng.exe`）内嵌 CPython 3.11**
+（D28，见 `docs/00-process/plan.md`），壳经 PyO3 直接调用 `xifeng.pipeline`；
+无运行时 sidecar / NDJSON。本目录是 Python 核的源码、兼容 CLI 与测试所在。
 
 它把 `录音 → ASR → 文本清理 → 光标注入` 串起来，并把三个**未实测假设**
 变成数字：
@@ -19,7 +20,7 @@
 ```bash
 cd core
 uv sync                # 首次或依赖变更后
-uv run pytest          # 330 个用例，约 30s
+uv run pytest          # 390 个用例，约 50s
 ```
 
 禁止 `pip install` 到系统 Python：曾因直连 pypi 卡死 6 分钟（见 `plan.md` 偏离 D4）。
@@ -104,7 +105,7 @@ uv run python run_spike.py --web --tab config    # 直接开配置页
 安装版的同一套页面跑在 Tauri 内嵌 webview 里，不开本地端口。前端源码在 `apps/desktop/`，
 改了要先 `vite build`（产物 `apps/desktop/dist`，坑位见 G31）。
 
-## 打包（Tauri 壳 + sidecar）
+## 打包（Tauri 壳 + 内嵌 Python 运行时）
 
 ```bash
 cd core
@@ -157,9 +158,11 @@ Tk 窗口能否收到按键（判据）、以及按住 Ctrl 的真实时长。
 | `xifeng/inject.py` | 焦点快照 + SendInput(UNICODE) + 剪贴板兜底（`auto`） |
 | `xifeng/store.py` | SQLite：历史 / 统计 / 设置（G25） |
 | `xifeng/paths.py` | 模型与数据目录解析（源码/冻结两套，G24） |
-| `xifeng/ipc.py` | 壳 ↔ Python 的 NDJSON 方法表 |
+| `xifeng/pipeline.py` | 壳 ↔ Python 的 PyO3 调用契约（9 个函数） |
+| `xifeng/ipc.py` | 遗留 stdio NDJSON 方法表（仅 CLI / 测试兼容，运行时不走） |
 | `xifeng/webgui.py` | Web 调试界面 + HTTP API（更新检查在这里） |
-| `packaging/build_core.py` | sidecar 打包（产物进 `apps/desktop/src-tauri/resources/core`） |
+| `packaging/build_core.py` | 旧 sidecar 打包（历史产物进 `resources/core/Xifeng-Core`，单进程运行时不用） |
+| `resources/core/py/` | 内嵌运行时：python311.dll + Lib + DLLs + site-packages（构建时放置） |
 | `packaging/build.py` | PyInstaller 打包（仅单独交付 Python 运行时） |
 | `../apps/desktop/` | React 五页 + `src-tauri`（Rust 壳） |
 | `xifeng/pipeline.py` | 串联 + 打点 |

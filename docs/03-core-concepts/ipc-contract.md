@@ -1,133 +1,98 @@
-# IPC 契约（Tauri ↔ Python 核心）
+# PyO3 调用契约 + 遗留 IPC 兼容层
 
-> 状态：**稳定**（2026-11-09 初版冻结）。三方实现（Rust 壳 / Python 核心 / 前端桥）MUST 遵循本文，
-> 任何改协议先改这里，三处同步后再提交。新增方法须标记状态，不得把草案当稳定接口。
+> 状态：**现行契约为 `xifeng.pipeline` 的 PyO3 同进程调用**（0.4.0）。
+> 本文前半部分是运行时契约，后半部分的 stdio NDJSON 方法表**仅 CLI/测试用，运行时不走**。
+> 改接口先改这里，Rust（`python_engine.rs` / `main.rs` / `commands.rs`）与 Python（`pipeline.py`）同步后再提交。
 
-## 传输
+## 1. 运行时：PyO3 同进程调用
 
-- Tauri 用 `std::process::Command` 启动 Python 子进程：
-  `<python> run_spike.py --ipc --db <path>`
-- 走 **stdin/stdout**，**行分隔 JSON**（NDJSON）。一行一条消息，UTF-8，无 BOM。
-- **stdout 是协议专用通道**：Python 侧所有日志/print MUST 走 stderr。
-  任何误写 stdout 的东西都会破坏协议（这是本设计唯一的硬红线）。
+### 传输与边界
 
-## 消息格式
+- `PythonEngine::init`（`apps/desktop/src-tauri/src/python_engine.rs`）在 Tauri `setup` 阶段
+  把 core 包目录插到 `sys.path[0]`，`py.import("xifeng.pipeline")` 后调用 `initialize(model_dir)`；
+  模型常驻、启动 warmup 一次。
+- 热路径：`PythonEngine::transcribe(pcm: Vec<i16>, sample_rate)` 先把 i16 LE 编码成 bytes
+  （纯 Rust，拿 GIL 之前完成），`numpy.frombuffer(bytes, "<i2")` 得到**零拷贝只读视图**
+  （等价于 `bridge.wrap_pcm_i16`），再调用 `pipeline.transcribe_audio(view, sample_rate)`。
+  `transcribe_audio` 接受 ndarray，**不做 `.tobytes()` 整段复制**。
+- 管理路径：Tauri 命令 `py_call(method, params)` 在 `spawn_blocking` 内 `Python::with_gil`，
+  按方法名 `pipeline.call_method(method, (), Some(kwargs))`，返回值经 `json.dumps` 转 JSON。
+  这是 webview → Rust → Python 的**同进程**派发，不是 stdio NDJSON。
+- GIL 纪律：PyO3 调用期间必须持 GIL；真正让出 GIL 的范围由 numpy / sherpa-onnx / llama.cpp
+  等 C 扩展自己释放。禁止 `allow_threads(with_gil(...))` 这种等于没释放的写法。
+- 推理 MUST 在独立线程（`spawn_blocking` 或 voice 喂送线程），绝不在音频回调里调用。
 
-请求（Tauri → Python）：
+### 主表：`xifeng.pipeline` 的 9 个函数
 
-```json
-{"id": 1, "method": "bootstrap", "params": {}}
-```
-
-响应（Python → Tauri），必须带同一个 `id`：
-
-```json
-{"id": 1, "ok": true, "result": {"version": "0.3.0", ...}}
-{"id": 1, "ok": false, "error": "数据库打开失败"}
-```
-
-通知（Python → Tauri，无 `id`，用于主动推送，可选）：
-
-```json
-{"event": "ready", "result": {"pid": 1234}}
-{"event": "log", "result": {"level": "info", "msg": "..."}}
-{"event": "voice://level", "result": 0.34}
-{"event": "voice://stream/segment", "result": {"index": 0, "text": "识别片段", "status": "recognized"}}
-{"event": "voice://stream/end", "result": {"index": 0, "status": "injected", "outcome": "Injected"}}
-{"event": "voice://stream/cancelled", "result": {}}
-{"event": "python-exit", "result": {"code": 0}}
-{"event": "python-ready", "result": {"pid": 1234}}
-```
-
-## 方法表
-
-与现有 HTTP 路由一一对应（`webgui.py` 的 `Api` 方法），参数与返回值**完全一致**，
-这样前端只需替换传输层，业务代码零改动。（当前工作区：18 个稳定方法；D16 运行时方法见下一节。）
-
-| method | 参数 | 返回 |
+| 函数签名 | 返回类型 | 责任 |
 |---|---|---|
-| `bootstrap` | — | `Bootstrap`（见 api.ts） |
-| `stats` | `{"period": "7d"}` | `StatsPayload` |
-| `history` | `{"period", "offset", "limit"}` | `{rows, has_more}` |
-| `history_delete` | `{"id": 1}` | `{ok: true}` |
-| `settings_save` | `Partial<Settings>` | `Settings` |
-| `settings_reset` | — | `Settings` |
-| `theme` | `{"theme": "dark"}` | `Settings` |
-| `models_use` | `{"path": "..."}` | `{current, list}` |
-| `models_find` | `{"name", "files"}` | `{matches: []}` |
-| `models_add` | `{"name": "...", "files": [...]}` | `{ok, added, path?, list}` |
-| `models_download_start` | `{"mirror": "modelscope|hf-mirror|github|local", "dir?": "..."}` | `{job_id, status: "queued"}` |
-| `models_download_status` | `{"job_id": "..."}` | `{status, progress, message, error, result}` |
-| `models_download_cancel` | `{"job_id": "..."}` | `{ok: true}` |
-| `autostart` | `{"enabled": true}` | `{ok, error}` |
-| `prune` | — | `{removed: n}` |
-| `open` | `{"path": "__data__"}` | `{ok: true}` |
-| `check_update` | — | `{latest, current, update}` 或 `{error}` |
-| `shutdown` | — | `{ok: true}`，随后进程退出 |
+| `initialize(model_dir: str) -> None` | `None` | 单例 `_pipeline` 初始化：校验非空路径；从 config.json 取语言/线程/ITN（G22 显式合法 zh/en/ja/ko/yue）；加载 ASR/Silero VAD/可选 Qwen，warmup 一次；打开 `Store(paths.db_path())`。模型常驻，重复调用直接返回 |
+| `transcribe_audio(pcm: np.ndarray, sample_rate: int) -> str` | `str`（原始文本，可为空串） | 校验 `sample_rate` 正整数；`_coerce_pcm` 把 ndarray/bytes 统一成连续 i16（bytes 走 zero-copy 视图）；`prepare_pcm`（VAD + 首尾裁剪）后 `asr.transcribe`；**ndarray 直传，无 `.tobytes()`**；只记长度/耗时/outcome，不记文本 |
+| `correct_text(raw: str) -> str` | `str`（采纳则改后文本，否则原样） | 可选 Qwen2.5-0.5B 纠错；`store_text=true` 时读最近 N 轮历史与自定义提示词；**G32 守卫在 `correction.correct` 内部**，拒绝/加载失败一律退原文（加载失败是粘性的，绝不逐句重试） |
+| `get_engine_status() -> str` | `str`（JSON） | `status_json` 的别名，设计文档五主接口之一；含 `ready`/`asr`/`vad`/`corrector`/`language`/`threads`/`use_itn`/`model_dir`/`init_error` |
+| `update_config(config_json: str \| dict) -> str` | `str`（JSON） | 合并写入 `config.json`（原子写 + 坏文件备份），随后 `_apply_config` 热更：构造参数（语言/线程/模型目录/ITN）变了才重建 recognizer；返回 `{"ok": true, ...settings}` |
+| `status_json() -> str` | `str`（JSON） | 引擎状态查询（兼容别名，被 `get_engine_status` 复用）；失败时 Rust 侧显式给出 `{"ready":false}`，不假装可用 |
+| `get_settings_json() -> str` | `str`（JSON） | 从 config.json 读设置，并覆盖为当前实际生效的 `language`/`threads`/`use_itn`；前端设置页经 `py_call` 取用 |
+| `session_record(record: dict) -> dict` | **`dict`**（不是 JSON 字符串） | 记账：复用 `AsrRuntime.session_record` 的校验/隐私语义；只接受白名单字段；`store_text=false` 时不写文本；DB/参数异常返回 `{"id": -1, "error": ...}`，绝不抛出影响已完成的注入 |
+| `shutdown() -> None` | `None` | 关闭 ASR/VAD/纠错/历史库，释放常驻实例；Rust 侧再把 `ready` 置 false |
 
-### D16 运行时方法（2026-11-13 追加；correct/session_record 为 2026-11-14 P2 追加；set_language 为 0.2.0 追加；流式 4 方法为 2026-11-14 追加）
+补充入口（不计入 9 个主函数）：
 
-Rust 壳接管热键/采集/注入后（决策 D16，docs/00-process/plan.md），
-Python 核心退化为模型运行时。它们**不经过 `webgui.Api`**，
-由 `xifeng/asr_runtime.py` 的 `AsrRuntime` 实现；模型延迟加载 + 常驻，
-`ready` 之后由后台线程 warmup（绝不阻塞 ready 与协议主循环），
-首次 `asr_begin` 一般不再等 2~4s 冷启动。
+- `set_language(language: str) -> str`：G22 等价路径——显式校验、写 config.json、重建 recognizer，
+  返回 `{"ok": true, "language": ..., "reloaded": true}`；非法值显式报错，绝不静默忽略。
+- 管理接口仍由 `pipeline.py` 暴露供 `py_call` 派发：`bootstrap`、`stats`、`history`、
+  `history_delete`、`settings_save`、`settings_reset`、`theme`、`models_use`、`models_find`、
+  `models_add`、`models_download_start/status/cancel`、`autostart`、`prune`、`open`、
+  `check_update`、`asr_stream_cancel`（单进程下返回 `managed_by="shell"`）。
+  它们经 `webgui.Api` 复用同一份管理逻辑；**不是 stdio NDJSON 方法表**。
 
-| method | 参数 | 返回 |
+### 跨语言不变量
+
+1. **零拷贝语义**：Rust i16 bytes → `np.frombuffer("<i2")` 只读视图 → `transcribe_audio(ndarray)`；
+   无 base64、无 JSON 音频字段、无 `.tobytes()` 整段复制。
+2. **设置单一真源**：`%LOCALAPPDATA%\Xifeng\config.json`（原子写、坏文件备份）；
+   DB 走 `paths.db_path()` → `%LOCALAPPDATA%\Xifeng\xifeng.db`。禁止写回 SQLite `settings` 表。
+3. **后处理归属**：ASR 只出原文；`ime_post::process` 在 Rust 侧执行，与 `postprocess.py` 逐字节等价；
+   空结果不注入，换行用 `VK_RETURN`。
+4. **纠错守卫**：`correct_text` 只返回守卫采纳的结果；Rust 侧 `correction_acceptable` 再校验一次。
+5. **注入纪律**：注入前 `snapshot_focus()` 校验焦点仍在快照窗口；提权目标显式失败；
+   剪贴板兜底恢复原内容；日志只记长度/耗时/outcome。
+6. **语言显式**：zh/en/ja/ko/yue；换语言重建 recognizer。
+
+## 2. 遗留 stdio NDJSON（**仅 CLI/测试用，运行时不走**）
+
+> ⚠ 以下章节描述 0.3.0 及以前的**遗留兼容层**。0.4.0 运行时**不再** spawn
+> `Xifeng-Core.exe`、不再有 stdio NDJSON 管道。`core/xifeng/ipc.py`、
+> `asr_runtime.py`、`run_spike.py --ipc` 与相关 pytest 仍在（422 passed），
+> 用于 CLI/测试与旧行为对照；**不要据此宣称现行架构是双进程**。
+> `apps/desktop/src-tauri/src/py.rs` 也遗留未接入 `main.rs`，不参与运行。
+
+### 遗留传输
+
+- `python run_spike.py --ipc --db <path>`：stdin/stdout 行分隔 JSON（NDJSON），UTF-8 无 BOM。
+- stdout 是协议专用通道，Python 侧日志 MUST 走 stderr。
+- 请求 `{"id":1,"method":"bootstrap","params":{}}`；
+  响应 `{"id":1,"ok":true,"result":{"version":"0.3.0",...}}` / `{"id":1,"ok":false,"error":"..."}`。
+- 通知（无 id）：`ready`、`log`、`voice://level`、`voice://stream/segment`、
+  `voice://stream/end`、`voice://stream/cancelled`、`python-exit`、`python-ready`。
+
+### 遗留管理/运行时方法表（历史，仅兼容路径）
+
+| 类别 | method | 参数 / 返回（摘要） |
 |---|---|---|
-| `asr_begin` | `{}` | `{}`。清空 utterance 缓冲；确保 ASR 模型已加载（首次调用会加载，耗时 2~4s，调用方容忍 30s 超时） |
-| `asr_feed` | `{"pcm_b64": "..."}` | `{frames: n}`。追加 16kHz 单声道 **i16 LE 裸字节**（base64 编码，容忍换行）；返回累计帧数（=已接受字节数/2）。缓冲上限 60s（约 960000 帧），超出丢弃新数据并计一次警告日志 |
-| `asr_end` | `{}` | `{text, chars, ms}`。对缓冲做与 ptt_loop 相同的静音裁剪/VAD + ASR 解码；**返回原始输出，未经 postprocess**（空串合法）；`ms`=解码耗时；返回后清空缓冲 |
-| `asr_cancel` | `{}` | `{}`。丢弃缓冲（Esc 取消本次） |
-| `asr_stream_begin` | `{}` | `{}`。清空流式缓冲、重置片段索引、注册片段回调并确保模型已加载。之后的 `asr_stream_feed` 会在检测到完整语音段时转写并下发片段。 |
-| `asr_stream_feed` | `{"pcm_b64": "..."}` | `{frames: n, segments: [...]}。追加 16kHz 单声道 i16 LE 裸字节（base64）；每积累 `STREAM_EVAL_EVERY_FRAMES` 帧（200ms）就用 VAD 切分（流式收段静音 4 窗≈128ms、合并间隔 100ms，句级路径仍为 16 窗；未闭合段超 `STREAM_MAX_SEGMENT_MS`=1200ms 时在能量低谷强制切分），对每个已闭合语音段复用 `prepare_pcm` + `asr.transcribe` 并逐段下发：片段经 `on_segment` 回调通知，同时也包裹在响应的 `segments` 里供 stdio IPC 读取。日志只记片段索引、长度与耗时，禁止出现识别文本全文。 |
-| `asr_stream_end` | `{}` | `{frames: 0, segments: [...]}。转写剩余缓冲作为最后一片段后清空。松手/松键时调用：把尚未闭合的尾音作为一段最终片段转写、下发，然后关闭流式会话。与壳侧注入并行，不丢最后 150–300ms（G23）。 |
-| `asr_stream_cancel` | `{}` | `{}`。丢弃流式缓冲并关闭会话（Esc 取消）。 |
-| `correct` | `{"text": "..."}` | `{applied, text, fixes, reason, ms}`。本地 LLM 纠错（`model_correct` 开关在壳侧判断，Python 侧总可用）；**G32 守卫在 `correction.check` 内**——`applied=false` 即拒绝，`text` 恒为原文，壳只在 `applied=true` 时采用；首调用付模型加载（失败粘性，绝不逐句重试）；持 `_load_lock` 与 ASR 解码互斥 |
-| `session_record` | Trace 字段的壳侧子集：`{outcome, chars, e2e_ms, ms_asr, ms_post, ms_inject, speech_ms, strategy, fixes, error, text, raw_text, clean_text}`（全部可省略） | `{id}`。写一条历史（mode=ptt）；`store_text` 关闭时文本不落库（开关在 `add_history` 内生效）；数据库/参数问题绝不抛出——返回 `{"id": -1}`，不影响已完成的注入 |
-| `set_language` | `{"language": "zh"}` | `{language}`。切换识别语言（zh/en/ja/ko/yue）。语言是 sherpa recognizer 的**构造参数**，改了必须**重建模型**才生效（数秒）；非法语言 → `ok=false` 显式报错（不静默忽略）。`settings_save` 带新语言时会自动同步（走 `AsrRuntime.apply_settings`），用户不必手动调用 |
+| 管理 | `bootstrap` / `stats` / `history` / `history_delete` / `settings_save` / `settings_reset` / `theme` / `models_use` / `models_find` / `models_add` / `models_download_start/status/cancel` / `autostart` / `prune` / `open` / `check_update` / `shutdown` | 与 `webgui.Api` 一一对应；与现运行时的 `py_call` 派发同名同参 |
+| 运行时 | `asr_begin` / `asr_feed` / `asr_end` / `asr_cancel` | `asr_feed` 收 16kHz 单声道 i16 LE 裸字节（base64），缓冲上限 60s；`asr_end` 返回 `{text, chars, ms}` 原始文本 |
+| 流式 | `asr_stream_begin` / `asr_stream_feed` / `asr_stream_end` / `asr_stream_cancel` | `FEED_INTERVAL_MS=100ms`；`STREAM_EVAL_EVERY_FRAMES=200ms`；收段 4 窗≈128ms、合并 100ms、未闭合段 1200ms 强制切分（参数未变，见 G47） |
+| 其他 | `correct` / `session_record` / `set_language` | `correct` 返回 `{applied, text, fixes, reason, ms}`；`session_record` 写一条历史；`set_language` 显式校验并重建 recognizer |
 
-**设置热更（D24）**：`settings_save` / `settings_reset` / `models_use` 成功后，
-IPC 层调 `AsrRuntime.apply_settings` 把设置同步进运行时——**构造参数**
-（`language`/`threads`/`model_dir`）变了才重建 recognizer（数秒，没变不白付），
-**非构造开关**（`use_vad`/`trim_silence`/`model_correct`/`streaming_enabled`）改属性即生效。
-重建失败不拦保存本身（设置已落 JSON，日志显式警告，下次加载重试）。
-壳侧其余设置在**下一次语音会话边界**生效。
+遗留生命周期：spawn Python → 等 `ready`（30s）→ `bootstrap` → 退出前 `shutdown` + `kill` 兜底。
+运行时生命周期：Tauri `setup` → `PythonEngine::init` → 直接函数调用 → `RunEvent::Exit` 时 `shutdown()`。
 
-约束：
-
-- 裁剪/VAD 配置来自用户设置与命令行（`--trim`/`--vad` 语义不变）；
-  注入策略等与推理无关的配置在此路径忽略（`model_correct` 除外——它决定
-  warmup 是否预热 LLM 与 `correct` 是否可用）
-- ASR 加载/推理失败（`AsrError`）→ `ok=false` + 简短 error，不崩进程；
-  纠错失败/守卫拒绝**不是**错误：`correct` 恒 `ok=true`，看 `applied`
-- 日志只记长度与耗时，**禁止记录识别文本全文**（仓库硬约束）
-- `asr_feed` 的 pcm 必须是偶数字节长度；奇数长度/非法 base64 → `ok=false`
-- 流式缓冲上限 60s（约 960000 帧），超出丢弃新数据并计一次警告日志
-
-## 生命周期
-
-1. Tauri 启动 → spawn Python → 等第一条 `{"event":"ready"}`（超时 30s 报错；2026-11-11 从 10s 放宽——统一根有模型后，冷盘首启要把 228MB ASR 模型读进内存）
-2. 前端就绪 → 发 `bootstrap` 拿全量状态
-3. Tauri 退出 → 先发 `shutdown`，再 `child.kill()` 兜底（防僵尸进程）
-4. Python 异常退出 → Tauri 转发 `{"event":"exit","result":{"code":N}}`，前端显示横幅
-
-## 错误处理
-
-- 未知 method → `{"ok": false, "error": "unknown method: xxx"}`
-- 参数错误 → `{"ok": false, "error": "..."}`，**不崩进程**
-- 单条消息处理异常 → 捕获并回 error，继续处理下一条
-- 只有 stdin EOF 或 `shutdown` 才退出主循环
-
-## 兼容性
-
-未启用 `--ipc` 时，`run_spike.py --web` 行为完全不变（HTTP 模式保留，
-用于 `--tray` 场景和调试）。前端检测到 `window.__TAURI__` 走 IPC，否则走 fetch。
-
-## 版本历史
+## 3. 版本历史
 
 | 版本 | 变更 |
 |---|---|
-| 0.1.0 | 初版（14 个稳定方法） |
+| 0.1.0 | 初版 NDJSON（14 个稳定方法） |
 | 0.2.0 | D16 运行时方法 7 个 + 设置热更 + 语言切换 |
-| 0.3.0 | **流式 4 方法 + 模型下载 4 方法 + models_add + models_find**，方法表共 18 + 11 = 29 个 |
+| 0.3.0 | 流式 4 方法 + 模型下载 4 方法 + `models_add`/`models_find`，方法表共 18 + 11 = 29 个 |
+| **0.4.0** | **运行时改为 PyO3 同进程调用 `xifeng.pipeline`（本文 §1）；NDJSON 降为 CLI/测试兼容层（§2）；无运行时 IPC、无 sidecar** |

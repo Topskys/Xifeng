@@ -102,10 +102,11 @@ Xifeng/                         # 仓库根只放 AGENTS.md + 代码，文档一
 │   ├── 05-gotchas.md         # 坑位清单
 │   └── reference/            # 原始素材（闲聊.md）
 ├── core/                   # Python 核（uv 项目）：xifeng/ tests/ tools/ packaging/
-│   ├── xifeng/               # asr / correction / vad / postprocess / store / ipc
-│   ├── tests/                # pytest 用例（330 个）
+│   ├── xifeng/               # pipeline / bridge / asr / correction / vad / postprocess / config / store
+│   │                         #   ipc / asr_runtime 为 CLI/测试兼容路径，非运行时架构
+│   ├── tests/                # pytest 用例（422 个）
 │   ├── tools/                # build_ext.py / core_smoke.py / dev-env.cmd
-│   └── packaging/            # build_core.py（sidecar）/ build.py（PyInstaller）
+│   └── packaging/            # build.py（独立 Python 包）/ build_core.py（遗留 core 资源脚本）
 ├── crates/
 │   ├── ime-post/             # 文本规则（与 core/xifeng/postprocess.py 等价）
 │   ├── ime-vad/              # VAD 算法（与 core/xifeng/vad.py 等价）
@@ -113,7 +114,8 @@ Xifeng/                         # 仓库根只放 AGENTS.md + 代码，文档一
 ├── apps/
 │   └── desktop/              # Tauri 壳 + Web 五页（pnpm 包 @xifeng/desktop）
 │       ├── src/              # React 页面
-│       └── src-tauri/        # Rust 壳：hotkey / voice / inject / py(IPC)
+│       └── src-tauri/        # Rust 壳：hotkey / voice / inject / python_engine / commands / ui
+│                             #   py.rs 为遗留 NDJSON 桥，未接入 main.rs
 └── packages/                 # 预留共享 TS 包
 ```
 

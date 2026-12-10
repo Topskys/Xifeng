@@ -98,14 +98,16 @@ PTT 默认的能量静音裁剪不依赖该模型。
 仍在完善：镜像映射（当前仅 hf-mirror 可用，ModelScope 暂映射到 hf-mirror）、冻结包脚本定位、页面恢复后状态恢复、专项测试与安装版冒烟通过、VAD/LLM 下载支持。
 
 验收要求：真实 ModelScope/HuggingFace 源、正确统一根、断点续传、校验、明确失败、
-进度/取消、页面恢复后状态一致、sidecar 内可运行、专项测试与安装版冒烟通过。
+进度/取消、页面恢复后状态一致、**单进程内可运行**（旧口径「sidecar 内可运行」已过时）、
+专项测试与安装版冒烟通过。
 在此之前，安装文档以本页的手动准备步骤为准。
 
 ## 流式识别
 
 **后端已实现，前端仅保留开关。**
 
-后端能力（Python `AsrRuntime` + IPC）：
+后端能力（**流式分段由 Rust 壳管理，参数保持不变**；以下 `asr_stream_*` 方法名是
+`core/xifeng/asr_runtime.py` / `ipc.py` 的**遗留兼容路径**，仅 CLI/测试用，运行时不走 NDJSON）：
 - `asr_stream_begin/feed/end/cancel` 四个方法完整实现
 - 壳按 `FEED_INTERVAL_MS=100ms` 批次喂送；Python 每累积 `STREAM_EVAL_EVERY_FRAMES=3200` 帧（≈200ms）触发一次 VAD 切分
 - 流式收段静音 **4 窗（Silero 32ms≈128ms）**、合并间隔 `STREAM_MERGE_GAP_MS=100ms`；

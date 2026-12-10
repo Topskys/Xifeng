@@ -1,3 +1,20 @@
+## [0.4.0](https://github.com/Topskys/Xifeng/compare/v0.3.0...v0.4.0) (2026-12-10)
+
+> 打包与安装已在本机验收（0.4.0 静默重装、单进程启动、`py_call` 通）；P95 基准环境不可信，不宣称性能提升。
+
+### Features
+
+* **arch:** 双进程 → 单进程 PyO3 嵌入：Rust 宿主内嵌 CPython 3.11，`PythonEngine` 在 setup 阶段初始化并直接调用 `xifeng.pipeline`
+* **arch:** 运行时无 stdio NDJSON IPC、无 `Xifeng-Core.exe` sidecar；音频经 cpal → SPSC 环形缓冲 → `numpy.frombuffer` 只读视图零拷贝直传，`transcribe_audio` 接受 ndarray（不再 `.tobytes()`）
+* **hotkey:** 组合键改为即时中断的实时状态机；150ms 观察窗由用户主动删除（设计变更，非违规）
+* **contract:** `xifeng.pipeline` 顶层函数成为主契约；`ipc.py` / `asr_runtime.py` / CLI `--ipc` 与 pytest 保留为兼容路径（422 passed）
+* **stream:** 流式参数保持不变（喂送 `FEED_INTERVAL_MS=100ms` / 评估 `STREAM_EVAL_EVERY_FRAMES=200ms`），CER 代价见 G47
+* **pack:** 目标交付为单一可执行文件，安装目录名统一用 `Xifeng`（「溪风」仅界面显示）
+
+### Bug Fixes
+
+* **docs:** 全量同步单进程架构口径，旧双进程/NDJSON 描述标注为历史或兼容层
+
 ## [0.3.0](https://github.com/Topskys/Xifeng/compare/v0.2.0...v0.3.0) (2026-11-25)
 
 ### Features

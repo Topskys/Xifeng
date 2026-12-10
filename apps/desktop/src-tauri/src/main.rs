@@ -3,7 +3,8 @@
 //! 职责边界（单进程架构）：
 //! - 壳（Rust）：热键钩子、cpal 采集、ime-post 后处理、SendInput 注入、
 //!   窗口与托盘；语音编排见 `voice.rs`；
-//! - Python 核：ASR/纠错推理，经 PyO3 同进程 FFI 调用（`python_engine.rs`）。
+//! - Python 核：ASR 推理，经 PyO3 同进程 FFI 调用（`python_engine.rs`）；
+//!   LLM 纠错/改写已移除（0.4.0），不再加载纠错模型。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -105,6 +106,15 @@ fn unwrap_json_string(v: serde_json::Value) -> serde_json::Value {
         }
     }
     v
+}
+
+/// feeder 线程写入的当前电平（定点 1/10000）。浮窗用 get_level 轮询，
+/// 不依赖 Tauri 事件——实测 feeder 线程 emit 到不了 webview 监听器。
+static LEVEL_FIXED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[tauri::command]
+fn get_level() -> f64 {
+    LEVEL_FIXED.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10000.0
 }
 
 /// 前端唯一入口：把一次方法调用透传给 Python 核（用于设置/历史/模型等管理接口）。
@@ -331,6 +341,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             py_call,
             voice_test,
+            get_level,
             voice_reload_settings,
             autostart::autostart_cmd,
             commands::on_utterance,

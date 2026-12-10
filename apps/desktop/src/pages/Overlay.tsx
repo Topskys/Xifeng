@@ -135,9 +135,23 @@ export function OverlayPage() {
     // 动效循环（~30fps，与旧 popup.tick 的 33ms 节流一致）：直接改 DOM，
     // 不过 React 重渲染 —— 音柱每帧都在动，ref 更新最省。
     const hist = histRef.current
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> }
+      }
+    ).__TAURI_INTERNALS__
     const timer = window.setInterval(() => {
       if (demoRef.current) {
         levelRef.current = demoLevel((performance.now() - startRef.current) / 1000)
+      } else if (internals?.invoke) {
+        // 不依赖 voice://level 事件：feeder 线程 emit 实测到不了浮窗监听器。
+        // 直接轮询壳里的共享电平（30fps，命令调用约几十微秒）。
+        internals
+          .invoke("get_level")
+          .then((v) => {
+            if (typeof v === "number" && Number.isFinite(v)) levelRef.current = v
+          })
+          .catch(() => {})
       }
       // 旧 _read_level 同参：RMS×6 拉进可视区间 + 慢峰值衰减（柱子不乱跳）
       const level = Math.min(1, levelRef.current * 6)

@@ -1,6 +1,6 @@
 //! Tauri 命令桥：前端管理接口 + 一次完整 utterance 的直调入口。
 //!
-//! 与 PTT 编排共用同一套硬约束：必经后处理、纠错守卫、焦点快照校验、
+//! 与 PTT 编排共用同一套硬约束：必经后处理、焦点快照校验、
 //! 空结果不注入、日志只记长度/outcome。
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::inject::{inject_ex, snapshot_focus};
 use crate::python_engine::PythonEngine;
-use crate::voice::{self, correction_acceptable};
+use crate::voice;
 
 /// 前端显式调用的一次识别 + 注入（PTT 链路由 voice.rs 驱动，不走这里）。
 #[tauri::command]
@@ -17,7 +17,6 @@ pub async fn on_utterance(
     engine: State<'_, Arc<PythonEngine>>,
     pcm: Vec<i16>,
     sample_rate: u32,
-    enable_correction: bool,
 ) -> Result<String, String> {
     let engine = Arc::clone(engine.inner());
     tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
@@ -27,16 +26,9 @@ pub async fn on_utterance(
         }
 
         let settings = voice::VoiceSettings::load(&engine);
-        let mut text = raw.clone();
-        if enable_correction {
-            if let Ok(corrected) = engine.correct(raw.clone()) {
-                if corrected != raw && correction_acceptable(&raw, &corrected) {
-                    text = corrected;
-                }
-            }
-        }
-
-        let Some(cleaned) = ime_post::process(&text, &settings.post_cfg) else {
+        // LLM 纠错已移除（0.4.0）：旧前端若仍传 enable_correction，由 Tauri 参数
+        // 反序列化静默忽略，不会报错；文本直接走后处理 → 焦点校验 → 注入。
+        let Some(cleaned) = ime_post::process(&raw, &settings.post_cfg) else {
             return Ok(String::new());
         };
         if cleaned.is_empty() {

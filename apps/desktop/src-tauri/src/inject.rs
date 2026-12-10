@@ -923,7 +923,7 @@ pub fn inject_ex(_text: &str, _snap: Option<&FocusSnapshot>, _cfg: &InjectConfig
     InjectResult { outcome: InjectOutcome::Failed, strategy: "none" }
 }
 
-/// 兼容入口：只要结果，不要策略。（P2 接 Trace/纠错链路时使用）
+/// 兼容入口：只要结果，不要策略（供 Trace/历史链路使用）。
 #[allow(dead_code)]
 pub fn inject(text: &str, snap: Option<&FocusSnapshot>, cfg: &InjectConfig) -> InjectOutcome {
     inject_ex(text, snap, cfg).outcome

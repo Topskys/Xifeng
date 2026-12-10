@@ -2,8 +2,10 @@
 //!
 //! 契约对齐 `core/xifeng/pipeline.py` 的顶层函数：
 //!   initialize(model_dir) / transcribe_audio(pcm_np, sample_rate) /
-//!   correct_text(raw) / status_json() / get_settings_json() /
-//!   session_record(record) / shutdown()
+//!   status_json() / get_settings_json() / session_record(record) / shutdown()
+//!
+//! LLM 纠错已移除（0.4.0）：Python 侧 `correct_text` 降级为恒等 no-op，
+//! Rust 侧不再调用；不再加载纠错/改写模型。
 //!
 //! 音频以 int16 小端 bytes 过边界，Python 侧 `np.frombuffer(..., "<i2")`
 //! 得到零拷贝只读视图；不把归一化 float32 传过去（pipeline 内部会
@@ -93,19 +95,6 @@ impl PythonEngine {
             Ok(text)
         })
         .map_err(|e| format!("transcribe_audio 失败：{e}"))
-    }
-
-    /// 冷路径：纠错（Python 侧 correct_text 已内置 G32 守卫，Rust 侧再校验一次）。
-    pub fn correct(&self, raw: String) -> Result<String, String> {
-        if !self.ready() {
-            return Err("Python 引擎未就绪".into());
-        }
-        Python::with_gil(|py| -> PyResult<String> {
-            let pipeline = py.import("xifeng.pipeline")?;
-            let out: String = pipeline.call_method1("correct_text", (&raw,))?.extract()?;
-            Ok(out)
-        })
-        .map_err(|e| format!("correct_text 失败：{e}"))
     }
 
     /// 状态 JSON（失败时显式给出 ready=false，不假装可用）。

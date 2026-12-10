@@ -4,7 +4,7 @@
 //! - 音频回调只把样本拷进 SPSC 环形缓冲，无 IO/日志/加锁/推理；
 //! - 不录音时不占麦：默认按下热键才 `Mic::start()`，松开 drain 后关闭；
 //! - 注入前抬热键（流式修饰键会把 Unicode 变成快捷键）、校验焦点快照；
-//! - 纠错输出必须过守卫；空结果不注入；日志只记长度/outcome。
+//! - 空结果不注入；日志只记长度/outcome；LLM 纠错/改写已移除（0.4.0）。
 //!
 //! 已提交的流式时序保持不变：喂送窗口 100ms，评估间隔 200ms，
 //! 单段上限 1200ms（与 Python 侧 STREAM_END_FRAMES / MAX_SEGMENT_MS 对齐）。
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::hotkey::{self, Hook, VK_ESCAPE};
 use crate::inject::{
@@ -133,35 +133,6 @@ impl StreamStats {
     }
 }
 
-// ---------------------------------------------------------------- G32 守卫
-
-/// 纠错输出的 Rust 侧守卫（Python 侧 `correction.check` 是基准；这里做保守复核）。
-/// 删词 / 大改 / 解释性输出一律丢弃，宁可漏改（G32）。
-pub fn correction_acceptable(raw: &str, corrected: &str) -> bool {
-    let raw = raw.trim();
-    let corrected = corrected.trim();
-    if corrected.is_empty() {
-        return false;
-    }
-    const EXPLAIN: [&str; 7] = ["```", "<text>", "</text>", "解释:", "修改:", "翻译:", "原文:"];
-    if EXPLAIN.iter().any(|p| corrected.contains(p)) {
-        return false;
-    }
-    if corrected.contains('\n') && !raw.contains('\n') {
-        return false;
-    }
-    let r = raw.chars().count();
-    let c = corrected.chars().count();
-    if c > r.saturating_mul(3).max(64) + 8 {
-        return false;
-    }
-    // 丢字超过 20% 视为删词/大改；允许极小幅度的去空格与漏字补全。
-    if r > 0 && c * 100 < r * 80 {
-        return false;
-    }
-    true
-}
-
 // ---------------------------------------------------------------- 采集
 
 struct Mic {
@@ -257,7 +228,6 @@ impl Mic {
         streaming: bool,
         post_cfg: ime_post::PostConfig,
         inject_cfg: InjectConfig,
-        model_correct: bool,
         hotkey_vks: Vec<u32>,
         focus: Option<FocusSnapshot>,
         cancel: Arc<AtomicBool>,
@@ -275,7 +245,6 @@ impl Mic {
             streaming,
             post_cfg,
             inject_cfg,
-            model_correct,
             hotkey_vks,
             focus,
             Arc::clone(&self.stream_stats),
@@ -383,14 +352,13 @@ impl Resampler {
 
 // ---------------------------------------------------------------- 喂送线程
 
-/// 一段音频 → 后处理 → 守卫 → 注入；返回是否真的注入了。
+/// 一段音频 → 后处理 → 焦点校验 → 注入；返回是否真的注入了。
 #[allow(clippy::too_many_arguments)]
 fn evaluate_segment(
     engine: &PythonEngine,
     pcm: &[i16],
     post_cfg: &ime_post::PostConfig,
     inject_cfg: &InjectConfig,
-    model_correct: bool,
     hotkey_vks: &[u32],
     focus: Option<&FocusSnapshot>,
     stats: &Mutex<StreamStats>,
@@ -415,20 +383,10 @@ fn evaluate_segment(
     if cleaned.is_empty() {
         return false;
     }
-    let mut final_text = cleaned.clone();
-    let mut fixes = 0u64;
-
-    if model_correct {
-        match engine.correct(cleaned.clone()) {
-            Ok(corrected) if corrected != cleaned && correction_acceptable(&cleaned, &corrected) => {
-                let normalized = ime_post::normalize(&corrected, post_cfg);
-                final_text = ime_post::final_check(&normalized).unwrap_or(normalized);
-                fixes = 1;
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("[voice] correct 失败：{e}"),
-        }
-    }
+    // LLM 纠错/改写已移除（0.4.0）：final_text 就是后处理结果。
+    // fixes 恒为 0，字段保留仅为兼容历史记录 schema（session_record）。
+    let final_text = cleaned.clone();
+    let fixes = 0u64;
     if final_text.is_empty() {
         return false;
     }
@@ -480,11 +438,10 @@ fn spawn_feeder(
     rate: u32,
     channels: usize,
     engine: Arc<PythonEngine>,
-    app: AppHandle,
+    _app: AppHandle,
     streaming: bool,
     post_cfg: ime_post::PostConfig,
     inject_cfg: InjectConfig,
-    model_correct: bool,
     hotkey_vks: Vec<u32>,
     focus: Option<FocusSnapshot>,
     stats: Arc<Mutex<StreamStats>>,
@@ -512,7 +469,7 @@ fn spawn_feeder(
                     // 尾段：drain 结束后统一收口，非流式在这里做唯一一次识别。
                     if !pending.is_empty() && !cancel.load(Ordering::SeqCst) {
                         evaluate_segment(
-                            &engine, &pending, &post_cfg, &inject_cfg, model_correct,
+                            &engine, &pending, &post_cfg, &inject_cfg,
                             &hotkey_vks, focus.as_ref(), &stats,
                         );
                     }
@@ -543,7 +500,13 @@ fn spawn_feeder(
                         peak = r;
                     }
                 }
-                let _ = app.emit("voice://level", peak.min(1.0));
+                // 写共享电平，浮窗 30fps 轮询 get_level。feeder 线程 emit 的
+                // voice://level 实测到不了 webview 监听器（命令线程 emit 正常），
+                // 轮询绕开这条不可靠路径。
+                crate::LEVEL_FIXED.store(
+                    (peak.min(1.0) * 10000.0) as u32,
+                    Ordering::Relaxed,
+                );
             }
 
             let final_flush = !collecting.load(Ordering::SeqCst);
@@ -552,7 +515,7 @@ fn spawn_feeder(
             if (due || final_flush) && !pending.is_empty() {
                 if !cancel.load(Ordering::SeqCst) {
                     evaluate_segment(
-                        &engine, &pending, &post_cfg, &inject_cfg, model_correct,
+                        &engine, &pending, &post_cfg, &inject_cfg,
                         &hotkey_vks, focus.as_ref(), &stats,
                     );
                 }
@@ -657,7 +620,6 @@ pub struct VoiceSettings {
     pub vks: Vec<u32>,
     pub inject_cfg: InjectConfig,
     pub post_cfg: ime_post::PostConfig,
-    pub model_correct: bool,
     pub resident_mic: bool,
     pub streaming_enabled: bool,
     pub theme: String,
@@ -711,7 +673,6 @@ impl VoiceSettings {
             vks: key.vks().to_vec(),
             inject_cfg,
             post_cfg,
-            model_correct: get_bool("model_correct").unwrap_or(false),
             resident_mic: get_bool("resident_mic").unwrap_or(false),
             streaming_enabled: get_bool("streaming_enabled").unwrap_or(false),
             theme,
@@ -732,10 +693,9 @@ pub fn run(
         let s = &*slot;
         eprintln!(
             "[voice] 按住热键说话，松开输入；Esc 取消；{} \
-             （热键按键={:?} 策略={:?} 填充词={:?} 纠错={} 流式={}）",
+             （热键按键={:?} 策略={:?} 填充词={:?} 流式={}）",
             if s.resident_mic { "常驻麦克风" } else { "按需开麦" },
             s.vks, s.inject_cfg.strategy, s.post_cfg.filler_level,
-            if s.model_correct { "开" } else { "关" },
             if s.streaming_enabled { "开" } else { "关" }
         );
     }
@@ -754,13 +714,12 @@ pub fn run(
     }
 
     loop {
-        let (vks, inject_cfg, post_cfg, model_correct, theme, resident_mic, streaming_enabled) = {
+        let (vks, inject_cfg, post_cfg, theme, resident_mic, streaming_enabled) = {
             let s = cfg.lock().unwrap();
             (
                 s.vks.clone(),
                 s.inject_cfg.clone(),
                 s.post_cfg.clone(),
-                s.model_correct,
                 s.theme.clone(),
                 s.resident_mic,
                 s.streaming_enabled,
@@ -814,7 +773,6 @@ pub fn run(
             streaming_enabled,
             post_cfg,
             inject_cfg,
-            model_correct,
             vks.clone(),
             snap,
             Arc::clone(&cancel),
@@ -846,6 +804,7 @@ pub fn run(
             std::thread::sleep(Duration::from_millis(DRAIN_MS));
         }
         mic.end_feed();
+        crate::LEVEL_FIXED.store(0, Ordering::Relaxed);
         crate::ui::hide_overlay(&app);
 
         if !streaming_enabled {
@@ -923,16 +882,6 @@ mod tests {
         assert_eq!(ring.dropped_count(), 2);
         ring.reset_dropped();
         assert_eq!(ring.dropped_count(), 0);
-    }
-
-    #[test]
-    fn correction_guard_rejects_drop_explain_and_multiline() {
-        assert!(correction_acceptable("今天天气不错", "今天天气不错呀"));
-        assert!(!correction_acceptable("今天天气不错", ""));
-        assert!(!correction_acceptable("今天天气不错", "今天")); // 删词
-        assert!(!correction_acceptable("今天天气不错", "解释: 今天天气不错"));
-        assert!(!correction_acceptable("今天天气不错", "今天\n天气不错"));
-        assert!(!correction_acceptable("你好", &"你好呀".repeat(30)));
     }
 
     #[test]

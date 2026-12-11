@@ -462,8 +462,8 @@ D:\Program Files (x86)\Xifeng\          # NSIS 实际落点
 | pytest | ✅ 439 passed | `cd runtime && uv run pytest -q` |
 | Rust 单测 | ✅ 19 passed | `cd apps/desktop/src-tauri && cargo test` |
 | 前端传输四用例 | ✅ 全过 | `pnpm check:transport` |
-| 打包 | ✅ 产出 `Xifeng_0.4.0_x64-setup.exe`（44.46 MiB） | `pnpm tauri:build`；先杀旧壳、产物复制出仓库 |
-| 安装布局 | ✅ 四层齐全；根目录 `python311.dll` 与 `python/python311.dll` 为同一硬链接 | 静默装到 `%TEMP%` 后 `Get-ChildItem -Force` + `fsutil hardlink list` |
+| 打包 | ✅ 产出 `Xifeng_0.4.0_x64-setup.exe`（44.48 MiB，含 `correction.py`） | `PYO3_PYTHON` 指向 3.11 后 `pnpm tauri:build`；先杀旧壳、产物复制出仓库 |
+| 安装布局 | ✅ 四层齐全；根目录 `python311.dll` 与 `python/python311.dll` 为同一硬链接；`runtime/xifeng/correction.py` 已在包内 | 静默装到 `%TEMP%` 后 `Get-ChildItem -Force` + `fsutil hardlink list`；最终包重装后 `py_call bootstrap` 再验一次 OK |
 | 安装版启动 | ✅ 进程常驻不再秒退（首次曾因缺 `prepare_freethreaded_python()` 崩溃，已修） | 启动 installed `xifeng.exe` 后 10s 进程仍在 |
 | `py_call bootstrap` via CDP | ✅ **通过** | 用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9334` 启动安装版（不是命令行参数），`tools/ask_boot.py 9334` 返回 `OK {...}`，`configPath` 指向真实 `%LOCALAPPDATA%\Xifeng\config.json` |
 | 真实键盘链路 | ✅ **通过（触发层）** | 仓库外安装版为 Medium；用 Medium 解释器 `key_diag.py` 确认完整性 0x2000 + 钩子自检 PASS；`keybd_event` 合成三组事件，日志依次出现「检测到热键按下」「会话开始」「组合键提交本段」「Esc 取消本段」，且每次都进入 `transcribe_audio`（无麦克风音频，故 out_chars=0） |

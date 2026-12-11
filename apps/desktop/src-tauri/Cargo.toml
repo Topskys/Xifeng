@@ -34,9 +34,7 @@ windows = { version = "0.58", features = [
 # 直接链 python311.lib；运行时 prepare_embedded_python() 把 core/py 放 PATH 最前。
 pyo3 = { version = "0.23", features = ["auto-initialize"] }
 
-# —— 项目内 Rust crates ——
-ime-post = { path = "../../../crates/ime-post" }
-ime-vad  = { path = "../../../crates/ime-vad" }
+# v2：无项目内 Rust crate；后处理/VAD 唯一实现在 runtime/xifeng/。
 
 # 删除项（原双进程所需）：base64 / tauri-plugin-shell / rusqlite / rodio 均无引用。
 

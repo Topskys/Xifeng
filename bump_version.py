@@ -1,11 +1,10 @@
 import io
 files = {
-    'Cargo.toml': 'version = "0.2.0"',
     'apps/desktop/src-tauri/Cargo.toml': 'version = "0.2.0"',
     'package.json': '"version": "0.2.0"',
-    'core/pyproject.toml': 'version = "0.2.0"',
+    'runtime/pyproject.toml': 'version = "0.2.0"',
     'apps/desktop/src-tauri/tauri.conf.json': '"version": "0.2.0"',
-    'core/xifeng/__init__.py': '__version__ = "0.2.0"',
+    'runtime/xifeng/__init__.py': '__version__ = "0.2.0"',
 }
 for f, old in files.items():
     with io.open(f, 'r', encoding='utf-8') as fp:

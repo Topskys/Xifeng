@@ -1538,17 +1538,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ime-post"
-version = "0.4.0"
-dependencies = [
- "regex",
-]
-
-[[package]]
-name = "ime-vad"
-version = "0.4.0"
-
-[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4767,8 +4756,6 @@ name = "xifeng"
 version = "0.4.0"
 dependencies = [
  "cpal",
- "ime-post",
- "ime-vad",
  "pyo3",
  "serde",
  "serde_json",

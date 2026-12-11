@@ -1,7 +1,7 @@
 //! Xifeng 桌面壳：Tauri 窗口 + 热键/采集/注入 + 嵌入式 Python 核心（单进程）。
 //!
 //! 职责边界（单进程架构）：
-//! - 壳（Rust）：热键钩子、cpal 采集、ime-post 后处理、SendInput 注入、
+//! - 壳（Rust）：热键钩子、cpal 采集、SendInput 注入（后处理经 Python Hook）
 //!   窗口与托盘；语音编排见 `voice.rs`；
 //! - Python 核：ASR 推理，经 PyO3 同进程 FFI 调用（`python_engine.rs`）；
 //!   LLM 纠错/改写已移除（0.4.0），不再加载纠错模型。
@@ -274,19 +274,19 @@ pub(crate) fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// core 包（含 `xifeng/pipeline.py`）的位置：环境变量优先，其次随包资源，
-/// 最后才是开发期的 exe 同级 `core/`。新配置只用 `XIFENG_*`。
+/// Python 业务包（含 `xifeng/pipeline.py`）的位置：环境变量优先，其次随包资源，
+/// 最后才是开发期的 exe 同级 `runtime/`。v2 安装布局为 `runtime/`（旧 `core/` 已改名）。
 fn resolve_core_dir(resource: &std::path::Path) -> String {
     if let Some(dir) = std::env::var_os("XIFENG_CORE_DIR") {
         return std::path::PathBuf::from(dir).to_string_lossy().to_string();
     }
-    let packaged = resource.join("core");
+    let packaged = resource.join("runtime");
     if packaged.join("xifeng").join("pipeline.py").is_file() {
         return packaged.to_string_lossy().to_string();
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            let dev = parent.join("core");
+            let dev = parent.join("runtime");
             if dev.join("xifeng").join("pipeline.py").is_file() {
                 return dev.to_string_lossy().to_string();
             }

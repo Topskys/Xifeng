@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, bridge, config, inject as inject_mod, paths, postprocess, settings
+from . import asr, bridge, config, hooks, inject as inject_mod, paths, postprocess, settings
 from . import vad as vadlib
 from .trace import Outcome, Trace, TraceSink
 
@@ -343,7 +343,7 @@ class Pipeline:
 # （D16 的流式修复依赖 prepare_pcm），不能删。下面才是单进程的新入口：
 # - 模型常驻：initialize 只加载一次 + warmup；推理线程绝不按次加载模型
 # - 推理线程由 Rust 的 spawn_blocking 提供；这里用同一把锁串住加载/ASR
-# - 文本后处理归 Rust（ime-post），Python 只出 ASR 原文；LLM 纠错已移除（0.4.0）
+# - v2 文本后处理走 POST_ASR Hook 链（唯一实现），Python 只出 ASR 原文；LLM 纠错已移除
 # - 日志只记长度/耗时/outcome，禁止记录识别文本全文
 # - 设置单一真源是 config.json（settings/config），本文件不硬编码
 # - py_call（main.rs:96）把返回值 extract::<String>() 当 JSON 解析，
@@ -810,6 +810,26 @@ def transcribe_audio(pcm: np.ndarray, sample_rate: int) -> str:
 def correct_text(raw: str) -> str:
     """已移除（0.4.0）：恒等返回原文，兼容旧调用方；不加载模型、不改文本。"""
     return _pipeline.correct_text(raw)
+
+
+def postprocess_text(raw: str, settings_json: str = "") -> str:
+    """ASR 原文 → POST_ASR Hook 链 → 最终文本（v2，唯一后处理路径）。
+
+    `settings_json` 由壳侧传入当前设置；留空时从 config.json 读取。
+    Rust 壳不再内嵌 ime-post，注入前必经此函数；空结果返回空串（不注入）。
+    """
+    if not isinstance(raw, str):
+        raise ValueError("postprocess_text.raw 必须是字符串")
+    if settings_json:
+        try:
+            cfg = json.loads(settings_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"postprocess_text.settings_json 不是合法 JSON：{exc}") from exc
+        if not isinstance(cfg, dict):
+            raise ValueError("postprocess_text.settings_json 顶层必须是对象")
+    else:
+        cfg = asdict(_pipeline._settings())  # noqa: SLF001 - 同包内读取唯一真源
+    return hooks.process_text(raw, cfg)
 
 
 def status_json() -> str:

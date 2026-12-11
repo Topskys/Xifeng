@@ -26,14 +26,11 @@ pub async fn on_utterance(
         }
 
         let settings = voice::VoiceSettings::load(&engine);
-        // LLM 纠错已移除（0.4.0）：旧前端若仍传 enable_correction，由 Tauri 参数
-        // 反序列化静默忽略，不会报错；文本直接走后处理 → 焦点校验 → 注入。
-        let Some(cleaned) = ime_post::process(&raw, &settings.post_cfg) else {
-            return Ok(String::new());
+        // LLM 纠错已移除（0.4.0）。v2：文本走 Python POST_ASR Hook 链。
+        let cleaned = match engine.postprocess_text(&raw, &settings.settings_json) {
+            Ok(text) if !text.is_empty() => text,
+            _ => return Ok(String::new()),
         };
-        if cleaned.is_empty() {
-            return Ok(String::new());
-        }
 
         let Some(snap) = snapshot_focus() else {
             return Err("没有前台窗口，拒绝注入".into());

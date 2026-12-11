@@ -97,6 +97,22 @@ impl PythonEngine {
         .map_err(|e| format!("transcribe_audio 失败：{e}"))
     }
 
+    /// v2：ASR 原文 → POST_ASR Hook 链 → 最终文本。
+    /// 壳不再内嵌 ime-post；后处理唯一实现在 runtime/xifeng/hooks.py。
+    /// 空结果返回空串（调用方必须不注入）。
+    pub fn postprocess_text(&self, raw: &str, settings_json: &str) -> Result<String, String> {
+        if !self.ready() {
+            return Err("Python 引擎未就绪".into());
+        }
+        Python::with_gil(|py| -> PyResult<String> {
+            let pipeline = py.import("xifeng.pipeline")?;
+            pipeline
+                .call_method1("postprocess_text", (raw, settings_json))?
+                .extract()
+        })
+        .map_err(|e| format!("postprocess_text 失败：{e}"))
+    }
+
     /// 状态 JSON（失败时显式给出 ready=false，不假装可用）。
     pub fn status_json(&self) -> String {
         self.call_json_string("status_json")

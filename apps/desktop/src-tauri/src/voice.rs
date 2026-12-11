@@ -226,7 +226,7 @@ impl Mic {
         engine: &Arc<PythonEngine>,
         app: &AppHandle,
         streaming: bool,
-        post_cfg: ime_post::PostConfig,
+        settings_json: String,
         inject_cfg: InjectConfig,
         hotkey_vks: Vec<u32>,
         focus: Option<FocusSnapshot>,
@@ -243,7 +243,7 @@ impl Mic {
             Arc::clone(engine),
             app.clone(),
             streaming,
-            post_cfg,
+            settings_json,
             inject_cfg,
             hotkey_vks,
             focus,
@@ -357,7 +357,7 @@ impl Resampler {
 fn evaluate_segment(
     engine: &PythonEngine,
     pcm: &[i16],
-    post_cfg: &ime_post::PostConfig,
+    settings_json: &str,
     inject_cfg: &InjectConfig,
     hotkey_vks: &[u32],
     focus: Option<&FocusSnapshot>,
@@ -377,12 +377,15 @@ fn evaluate_segment(
     }
 
     let t_post0 = Instant::now();
-    let Some(cleaned) = ime_post::process(&raw_text, post_cfg) else {
-        return false;
+    // v2：后处理唯一实现在 Python POST_ASR Hook 链（术语/替换 → postprocess 终 Hook）。
+    let cleaned = match engine.postprocess_text(&raw_text, settings_json) {
+        Ok(text) if !text.is_empty() => text,
+        Ok(_) => return false,
+        Err(e) => {
+            eprintln!("[voice] postprocess_text 失败：{e}");
+            return false;
+        }
     };
-    if cleaned.is_empty() {
-        return false;
-    }
     // LLM 纠错/改写已移除（0.4.0）：final_text 就是后处理结果。
     // fixes 恒为 0，字段保留仅为兼容历史记录 schema（session_record）。
     let final_text = cleaned.clone();
@@ -440,7 +443,7 @@ fn spawn_feeder(
     engine: Arc<PythonEngine>,
     _app: AppHandle,
     streaming: bool,
-    post_cfg: ime_post::PostConfig,
+    settings_json: String,
     inject_cfg: InjectConfig,
     hotkey_vks: Vec<u32>,
     focus: Option<FocusSnapshot>,
@@ -469,7 +472,7 @@ fn spawn_feeder(
                     // 尾段：drain 结束后统一收口，非流式在这里做唯一一次识别。
                     if !pending.is_empty() && !cancel.load(Ordering::SeqCst) {
                         evaluate_segment(
-                            &engine, &pending, &post_cfg, &inject_cfg,
+                            &engine, &pending, &settings_json, &inject_cfg,
                             &hotkey_vks, focus.as_ref(), &stats,
                         );
                     }
@@ -515,7 +518,7 @@ fn spawn_feeder(
             if (due || final_flush) && !pending.is_empty() {
                 if !cancel.load(Ordering::SeqCst) {
                     evaluate_segment(
-                        &engine, &pending, &post_cfg, &inject_cfg,
+                        &engine, &pending, &settings_json, &inject_cfg,
                         &hotkey_vks, focus.as_ref(), &stats,
                     );
                 }
@@ -610,7 +613,8 @@ fn wait_for_press(
 pub struct VoiceSettings {
     pub vks: Vec<u32>,
     pub inject_cfg: InjectConfig,
-    pub post_cfg: ime_post::PostConfig,
+    /// 当前设置的 JSON 字符串，交给 Python POST_ASR Hook 链读取（单一真源）。
+    pub settings_json: String,
     pub resident_mic: bool,
     pub streaming_enabled: bool,
     pub theme: String,
@@ -647,23 +651,18 @@ impl VoiceSettings {
             clipboard_restore_ms: get_u64("clipboard_restore_ms").unwrap_or(500),
             ..InjectConfig::default()
         };
-        let post_cfg = ime_post::PostConfig {
-            filler_level: get_str("filler_level")
-                .map(ime_post::FillerLevel::parse)
-                .unwrap_or_default(),
-            final_punct: get_str("final_punct")
-                .map(ime_post::FinalPunct::parse)
-                .unwrap_or_default(),
-            space_between_cjk_latin: get_bool("space_between_cjk_latin").unwrap_or(true),
-            ..ime_post::PostConfig::default()
-        };
+        // v2：后处理配置不再在 Rust 侧构建，整份设置透传 Python Hook 链。
+        let settings_json = settings
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "{}".to_string());
         let theme_raw = get_str("theme").unwrap_or("dark").trim().to_ascii_lowercase();
         let theme = if theme_raw == "light" { "light" } else { "dark" }.to_string();
 
         Self {
             vks: key.vks().to_vec(),
             inject_cfg,
-            post_cfg,
+            settings_json,
             resident_mic: get_bool("resident_mic").unwrap_or(false),
             streaming_enabled: get_bool("streaming_enabled").unwrap_or(false),
             theme,
@@ -683,10 +682,10 @@ pub fn run(
         *slot = VoiceSettings::load(&engine);
         let s = &*slot;
         eprintln!(
-            "[voice] 按住热键说话，松开输入；Esc 取消；{} \
-             （热键按键={:?} 策略={:?} 填充词={:?} 流式={}）",
+            "[voice] 按住热键说话，松开/组合键提交；Esc 取消；{} \
+             （热键按键={:?} 策略={:?} 后处理=Python Hook 流式={}）",
             if s.resident_mic { "常驻麦克风" } else { "按需开麦" },
-            s.vks, s.inject_cfg.strategy, s.post_cfg.filler_level,
+            s.vks, s.inject_cfg.strategy,
             if s.streaming_enabled { "开" } else { "关" }
         );
     }
@@ -705,12 +704,12 @@ pub fn run(
     }
 
     loop {
-        let (vks, inject_cfg, post_cfg, theme, resident_mic, streaming_enabled) = {
+        let (vks, inject_cfg, settings_json, theme, resident_mic, streaming_enabled) = {
             let s = cfg.lock().unwrap();
             (
                 s.vks.clone(),
                 s.inject_cfg.clone(),
-                s.post_cfg.clone(),
+                s.settings_json.clone(),
                 s.theme.clone(),
                 s.resident_mic,
                 s.streaming_enabled,
@@ -762,7 +761,7 @@ pub fn run(
             &engine,
             &app,
             streaming_enabled,
-            post_cfg,
+            settings_json,
             inject_cfg,
             vks.clone(),
             snap,
@@ -848,12 +847,10 @@ pub fn send_ctrl(down: bool) {
 }
 
 pub fn test_inject(text: &str) -> InjectResult {
+    // e2e 辅助：不经过 Python Hook 链（这里没有 engine），直接注入给定文本。
     let cfg = InjectConfig::default();
-    let cleaned = ime_post::process(text, &ime_post::PostConfig::default())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| text.to_string());
     let snap = snapshot_focus();
-    inject_ex(&cleaned, snap.as_ref(), &cfg)
+    inject_ex(text, snap.as_ref(), &cfg)
 }
 
 #[cfg(test)]

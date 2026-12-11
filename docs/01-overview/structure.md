@@ -1,143 +1,191 @@
 # 目录结构与安装包结构
 
-> 口径：2026-12-10，0.4.0 单进程 PyO3 架构。结构按**本机实际目录**绘制，不按旧设计稿。
+> 口径：2026-12-10，0.4.0 单进程 PyO3 架构。按**本机实际目录**绘制（不是设计稿）。
+> 目录用 `tree` 风格，每行注释为「作用」。
 
-## 1. 源码仓库结构
+## 1. 源码仓库
 
-```mermaid
-flowchart TB
-    ROOT["Xifeng/ 仓库根"]
-
-    ROOT --> AG["AGENTS.md · README.md · CHANGELOG.md"]
-    ROOT --> CFG["Cargo.toml · Cargo.lock · package.json · pnpm-workspace.yaml"]
-    ROOT --> HOOK[".husky/ · .github/workflows/ · rust-toolchain.toml"]
-
-    ROOT --> APPS["apps/desktop/ 前端 + Tauri 壳"]
-    APPS --> SRC["src/ React 页面"]
-    SRC --> API["api/ client.ts transport.ts routes.ts types.ts"]
-    SRC --> PAGES["pages/ Config Models History About Overlay 等"]
-    SRC --> COMMON["components/ hooks/ lib/ App.tsx main.tsx"]
-    APPS --> ST["src-tauri/ Rust 壳"]
-    ST --> RS["src/ main.rs voice.rs hotkey.rs inject.rs python_engine.rs commands.rs ui.rs tray.rs autostart.rs py.rs 遗留"]
-    ST --> CONF["tauri.conf.json · build.rs · Cargo.toml · icons/ · capabilities/"]
-    ST --> NSIS["nsis/hooks.nsh 安装落点/DLL 复制"]
-    ST --> RES["resources/core/ 打包资源"]
-    RES --> RESPY["py/ python311.dll + Lib + DLLs + site-packages"]
-    RES --> RESX["xifeng/ Python 包源码"]
-    APPS --> DIST["dist/ 前端构建产物"]
-
-    ROOT --> CORE["core/ Python 核 uv 项目"]
-    CORE --> PKG["xifeng/ pipeline.py asr.py vad.py bridge.py config.py store.py ..."]
-    CORE --> TESTS["tests/ 422 用例"]
-    CORE --> TOOLS["tools/ · packaging/ · fixtures/"]
-    CORE --> VENV[".venv/ 本地环境 不进仓库"]
-
-    ROOT --> CRATES["crates/ PyO3 核心规则"]
-    CRATES --> POST["ime-post/ 文本规则 基准"]
-    CRATES --> VAD["ime-vad/ VAD 算法 基准"]
-    CRATES --> PY["ime-py/ xifeng_rs.pyd 转接"]
-
-    ROOT --> DOCS["docs/ 00-process 01-overview 02-guides 03-core-concepts 04-reference archive"]
-    ROOT --> PKGS["packages/ 预留共享 TS 包"]
+```text
+Xifeng/
+├── AGENTS.md                    # 仓库硬约束与命令入口（唯一根目录文档规范）
+├── README.md                    # 用户-facing 介绍、安装、使用
+├── CHANGELOG.md                 # 版本变更记录（0.4.0 含纠错移除说明）
+├── Cargo.toml / Cargo.lock      # crates 工作区（ime-post / ime-vad / ime-py）
+├── package.json                 # pnpm workspace 脚本入口（不在此加依赖）
+├── pnpm-workspace.yaml          # pnpm 工作区定义
+├── rust-toolchain.toml          # Rust 工具链版本
+├── .husky/                      # git hooks：commit-msg 单行 ≤50 字校验
+├── .github/workflows/           # release.yml：打 v* tag 自动构建发布
+├── bump_version.py              # 版本号批量修改脚本（6 处）
+│
+├── apps/desktop/                # 前端 + Tauri 壳（pnpm 包 @xifeng/desktop）
+│   ├── index.html               # Vite 入口
+│   ├── vite.config.ts           # 前端构建配置
+│   ├── package.json             # dev / build / lint / tauri:* / check:transport
+│   ├── dist/                    # 前端构建产物（tauri frontendDist）
+│   ├── scripts/
+│   │   └── transport-check.mjs  # 传输层四用例自检（HTTP / IPC / 错误 / Internals）
+│   ├── src/                     # React 五页 + 浮窗
+│   │   ├── main.tsx             # React 挂载入口
+│   │   ├── App.tsx              # 主壳：bootstrap、主题、心跳、toast、浮窗分流
+│   │   ├── index.css            # 全局样式（Tailwind）
+│   │   ├── api/
+│   │   │   ├── client.ts        # api.* 方法：按传输通道分发
+│   │   │   ├── transport.ts     # Tauri IPC ↔ 本地 HTTP 双通道判定
+│   │   │   ├── routes.ts        # 端点 → IPC 方法映射表
+│   │   │   ├── types.ts         # 数据契约（旧纠错字段 @deprecated 仅兼容）
+│   │   │   ├── labels.ts        # 枚举值 → 用户可见文案
+│   │   │   └── index.ts         # 统一出口
+│   │   ├── pages/
+│   │   │   ├── Stats.tsx        # 统计页
+│   │   │   ├── Models.tsx       # 模型页（LLM 选择已删除）
+│   │   │   ├── Config.tsx       # 配置页（纠错开关已删除）
+│   │   │   ├── History.tsx      # 历史页
+│   │   │   ├── About.tsx        # 关于页（纠错文案已删除）
+│   │   │   └── Overlay.tsx      # 录音浮窗：30fps 轮询 get_level 画音柱
+│   │   ├── components/          # 标题栏、按钮、徽标等复用组件
+│   │   ├── hooks/               # 防抖保存、重载、toast
+│   │   └── lib/                 # 格式化、主题、工具函数
+│   └── src-tauri/               # Rust 壳（唯一进程）
+│       ├── Cargo.toml           # pyo3(auto-initialize, 非 abi3) + tauri + cpal
+│       ├── build.rs             # tauri-build
+│       ├── tauri.conf.json      # productName=Xifeng、窗口、NSIS、resources 映射
+│       ├── icons/               # 应用图标
+│       ├── capabilities/        # Tauri 权限配置
+│       ├── nsis/hooks.nsh       # 安装落点 Xifeng、复制 python311.dll/Lib/DLLs 到根
+│       ├── resources/core/      # 打包进安装包的运行时资源（见 §3）
+│       │   ├── py/              # python311.dll + Lib + DLLs + site-packages
+│       │   └── xifeng/          # Python 包源码（pipeline.py 等）
+│       └── src/
+│           ├── main.rs          # setup、PythonEngine 初始化、命令注册、LEVEL_FIXED
+│           ├── voice.rs         # 编排：按下→开麦→喂送→识别→后处理→注入
+│           ├── hotkey.rs        # WH_KEYBOARD_LL 实时状态机；会话开始清按键快照
+│           ├── inject.rs        # 焦点快照、SendInput(UNICODE)、剪贴板兜底、key_up
+│           ├── python_engine.rs # PyO3 边界：sys.path、with_gil、ndarray、session_record
+│           ├── commands.rs      # py_call / on_utterance / get_engine_status
+│           ├── ui.rs            # 浮窗 show/hide（句柄等待重试）
+│           ├── tray.rs          # 托盘两项
+│           ├── autostart.rs     # HKCU\Run\Xifeng + 旧值迁移
+│           └── py.rs            # 遗留 NDJSON 桥，未接入 main.rs，仅参考
+│
+├── core/                        # Python 核（uv 项目，Python 3.11）
+│   ├── pyproject.toml           # 依赖与版本 0.4.0
+│   ├── xifeng/                  # 产品运行时代码
+│   │   ├── pipeline.py          # PyO3 入口 9 函数；correct_text 恒等 no-op
+│   │   ├── bridge.py            # np.frombuffer 零拷贝音频视图
+│   │   ├── asr.py               # sherpa-onnx / SenseVoice 适配
+│   │   ├── vad.py               # Silero/能量 VAD + trim + has_speech 静音门
+│   │   ├── postprocess.py       # 文本规则基准（Rust ime-post 逐字节等价）
+│   │   ├── config.py            # config.json 原子读写 + 坏文件备份
+│   │   ├── settings.py          # 配置校验与类型转换
+│   │   ├── store.py             # SQLite 历史/统计（%LOCALAPPDATA%）
+│   │   ├── paths.py             # 数据/模型目录解析、旧版迁移
+│   │   ├── ipc.py               # 遗留 NDJSON 方法表（仅 CLI/测试）
+│   │   ├── asr_runtime.py       # 遗留会话运行时（流式常量所在，测试用）
+│   │   ├── webgui.py            # --web 调试界面 / check_update
+│   │   └── correction.py        # 已停用，文件保留兼容
+│   ├── tests/                   # 422 用例（含 PyO3 契约、parity、IPC）
+│   ├── tools/                   # build_ext.py / core_smoke.py / CDP/探针脚本
+│   ├── packaging/               # build.py（独立包）/ build_core.py（旧 sidecar）
+│   ├── fixtures/                # 测试音频（tts_short.wav 等）
+│   ├── .venv/                   # uv 环境，不进仓库
+│   └── .data/                   # 开发期数据目录，不进仓库
+│
+├── crates/                      # Rust 核心（PyO3 扩展）
+│   ├── ime-post/src/lib.rs      # 文本后处理规则（注入前实际执行）
+│   ├── ime-vad/src/lib.rs       # VAD 算法（Python 基准 parity）
+│   └── ime-py/src/lib.rs        # xifeng_rs.pyd 转接层
+│
+├── docs/
+│   ├── llms.txt                 # 文档入口索引
+│   ├── 05-gotchas.md            # 踩坑合集（G21/G24/G40/G47 等）
+│   ├── 00-process/              # SDLC 工件：intent/spec/plan/review/sdlc
+│   │   ├── single-process-design.md     # 单进程设计/规格
+│   │   ├── single-process-migration.md  # 迁移权威状态/交接
+│   │   └── archive/             # 历史进度报告 + 设计 docx（不作事实依据）
+│   ├── 01-overview/             # architecture / latency-budget / structure
+│   ├── 02-guides/               # quickstart / configuration / packaging / rust-env / tauri-env
+│   ├── 03-core-concepts/        # hotkey / injection / ipc-contract / pipeline / postprocess / storage
+│   ├── 04-reference/            # metrics：Trace 字段与统计口径
+│   └── reference/               # 原始素材（闲聊.md 等，不是工件）
+│
+└── packages/                    # 预留共享 TS 包
 ```
 
-## 2. 从源码到安装包
+## 2. 源码 → 安装包的构建链
 
-```mermaid
-flowchart LR
-    subgraph SRCB["源码输入"]
-        A["core/xifeng/*.py"]
-        B["uv Python 3.11<br/>Lib + DLLs + python311.dll"]
-        C["core/.venv/Lib/site-packages<br/>numpy / sherpa-onnx / llama-cpp"]
-        D["apps/desktop/dist<br/>pnpm build"]
-        E["Rust 壳<br/>pnpm tauri:build"]
-    end
-
-    A --> RES["resources/core/"]
-    B --> RES
-    C --> RES
-    RES --> BUNDLE["tauri bundle NSIS"]
-    D --> BUNDLE
-    E --> BUNDLE
-    BUNDLE --> SETUP["Xifeng_0.4.0_x64-setup.exe<br/>先复制到仓库外"]
-    SETUP --> INST["静默安装 /S<br/>D:\Program Files (x86)\Xifeng"]
+```text
+core/xifeng/*.py ──────────────┐
+uv Python 3.11 Lib/DLLs ──────┼──> resources/core/ ──┐
+core/.venv/site-packages ─────┘                       │
+apps/desktop/dist (pnpm build) ──────────────────────┼──> pnpm tauri:build
+src-tauri/*.rs + nsis/hooks.nsh ─────────────────────┘        │
+                                                             ▼
+                        bundle/nsis/Xifeng_0.4.0_x64-setup.exe
+                                    │ 复制出仓库（Low 完整性）
+                                    ▼
+                        静默安装 /S → D:\Program Files (x86)\Xifeng
 ```
 
-> ⚠ 产物 MUST 落在仓库外（目录带 Low 完整性标签，钩子收不到硬件按键 G21/G24/G38）。
+## 3. 安装目录（本机实测）
 
-## 3. 安装目录结构（实际）
-
-```mermaid
-flowchart TB
-    INST["D:\Program Files (x86)\Xifeng"]
-
-    INST --> EXE["xifeng.exe 唯一进程"]
-    INST --> DLLROOT["python311.dll · python3.dll"]
-    INST --> VCRT["vcruntime140.dll · vcruntime140_1.dll"]
-    INST --> UNINST["uninstall.exe"]
-    INST --> WEB["EBWebView/ WebView2 用户数据"]
-    INST --> ROOTLIB["Lib/ 39.8MB · DLLs/ 16.8MB<br/>Python 初始化早于 main 按 exe 目录找 stdlib"]
-    INST --> CORE["core/"]
-
-    CORE --> COREPY["py/ 207MB"]
-    COREPY --> PYDLL["python311.dll · python3.dll · vcruntime*.dll"]
-    COREPY --> PYLIB["Lib/ + DLLs/ stdlib"]
-    COREPY --> SITE["site-packages/ 145MB<br/>numpy · sherpa-onnx · llama-cpp"]
-
-    CORE --> COREX["xifeng/ 1.3MB"]
-    COREX --> PIPELINE["pipeline.py · asr.py · vad.py · bridge.py<br/>config.py · store.py · postprocess.py ..."]
-
-    CORE --> LEAK[".data/ 历史遗留 不应在安装目录"]
+```text
+D:\Program Files (x86)\Xifeng\
+├── xifeng.exe                   # 唯一进程：Tauri 壳 + 内嵌 CPython
+├── python311.dll                # PyO3 链接的解释器（必须在 exe 同级）
+├── python3.dll                  # CPython 稳定 ABI 转发
+├── vcruntime140.dll             # MSVC 运行库
+├── vcruntime140_1.dll
+├── uninstall.exe                # NSIS 卸载器
+├── EBWebView/                   # WebView2 运行时缓存（Tauri 自建）
+├── Lib/                 39.8MB  # Python stdlib，启动早期按 exe 目录找
+├── DLLs/                16.8MB  # Python 扩展 DLL，同上
+└── core/
+    ├── py/              207MB
+    │   ├── python311.dll        # PYTHONHOME 指向的运行时副本
+    │   ├── python3.dll
+    │   ├── vcruntime140.dll
+    │   ├── vcruntime140_1.dll
+    │   ├── Lib/         39.8MB  # stdlib（与根目录重复）
+    │   ├── DLLs/        16.8MB  # 扩展 DLL（与根目录重复）
+    │   └── site-packages/ 145MB # numpy / sherpa-onnx / llama_cpp 等依赖
+    ├── xifeng/           1.3MB  # pipeline.py / asr.py / vad.py / bridge.py ...
+    └── .data/                   # 历史遗留数据目录，不该在安装目录（G25）
 ```
 
-**冗余**：`Lib/` 与 `DLLs/` 同时在根目录和 `core/py/` 各一份（约 57MB 重复）。
-根目录那份是 Python 启动早期必需的（按 exe 目录推导 prefix），`core/py/` 那份供
-`prepare_embedded_python()` 设置 `PYTHONHOME` 后用。理想形态是只留一份并通过
-`PYTHONHOME`/`PYTHONPATH` 指向它，属于后续清理项。
+> 冗余：`Lib/` + `DLLs/` 在根目录和 `core/py/` 各一份，约 **57MB** 重复。
+> 根目录那份用于 Python 初始化早于 `main()` 时按 exe 目录解析 prefix；
+> `core/py/` 那份用于 `prepare_embedded_python()` 设置 `PYTHONHOME` 后的导入。
+> 合并成一份是后续优化项。
 
 ## 4. 用户数据目录（与安装目录分离）
 
-```mermaid
-flowchart LR
-    DATA["%LOCALAPPDATA%\Xifeng"]
-    DATA --> CFG["config.json 设置唯一真源 原子写"]
-    DATA --> DB["xifeng.db 历史/统计"]
-    DATA --> LOG["xifeng.log 只记长度与 outcome"]
-    DATA --> MODELS["models/<br/>asr/sensevoice-small-int8<br/>vad/silero_vad.onnx<br/>llm/qwen2.5-0.5b-instruct-q4_k_m.gguf"]
+```text
+%LOCALAPPDATA%\Xifeng\
+├── config.json                  # 设置唯一真源（原子写、坏文件备份、可手改）
+├── xifeng.db                    # 历史与统计（不存设置）
+├── xifeng.db-shm / -wal         # SQLite 临时文件
+├── xifeng.log                   # 只记长度与 outcome，禁止识别全文
+└── models/                      # 统一根 D15；安装器默认不带模型
+    ├── asr/sensevoice-small-int8/    # model.int8.onnx + tokens.txt（必需）
+    ├── vad/silero_vad.onnx           # 可选
+    └── llm/qwen2.5-0.5b-instruct-q4_k_m.gguf  # 纠错已移除，仅历史兼容
 ```
 
-安装器默认不带模型；模型由用户放到统一根（D15）。卸载不删该目录。
-
-## 5. 安装目录与用户数据的调用关系
-
-```mermaid
-flowchart TB
-    EXE["xifeng.exe"]
-    EXE -->|"加载"| DLL["根目录 python311.dll"]
-    EXE -->|"sys.path[0]"| COREX["core/xifeng/pipeline.py"]
-    EXE -->|"PYTHONHOME"| COREPY["core/py/ stdlib + site-packages"]
-    EXE -->|"读写"| DATA["%LOCALAPPDATA%\Xifeng/config.json + xifeng.db"]
-    EXE -->|"模型"| MODELS["%LOCALAPPDATA%\Xifeng/models"]
-    EXE -->|"注入"| TARGET["目标应用输入框"]
-```
-
-> `AGENTS.md` G25：不要把 SQLite/配置放到 exe 同级；安装目录只放程序与运行时。
-
-## 6. 一次语音会话时序（0.4.0 修正后）
+## 5. 一次会话时序（0.4.0 修正后）
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as 用户
     participant HK as 钩子线程
-    participant OR as 编排线程 voice::run
+    participant OR as voice::run
     participant OV as 浮窗 webview
     participant FD as 喂送线程
     participant PY as PythonEngine / pipeline
-    participant IN as inject / ime-post
 
     U->>HK: 按下右 Ctrl
-    HK->>OR: 状态机置位（原子）
+    HK->>OR: 原子状态置位
     OR->>OR: wait_for_press 按下即返回
     par 并行
         OR->>OV: show_overlay
@@ -145,25 +193,19 @@ sequenceDiagram
         OR->>OR: mic.arm + mic.start 开麦
     end
     OR->>FD: mic.begin 启动 feeder
-    U->>FD: 说话（音频持续入 SPSC 环）
-    loop 每 100ms
-        FD->>FD: 下混/重采样 → 算 10ms 窗峰值
-        FD->>FD: LEVEL_FIXED = peak
+    loop 按住期间 每100ms
+        FD->>FD: 下混/重采样 → 10ms 窗峰值 → LEVEL_FIXED
         OV->>OR: 30fps get_level
         OR-->>OV: 当前电平 → 音柱动效
     end
     FD->>PY: transcribe_audio（numpy 只读视图）
-    PY-->>FD: 原始文本
-    FD->>IN: ime_post::process + 焦点校验 + inject_ex
+    PY-->>FD: 原始文本 → ime-post → 焦点校验 → 注入
     U->>HK: 松开右 Ctrl
-    HK->>OR: 状态机复位
-    OR->>OR: drain 120ms 尾音 → mic.end_feed
-    OR->>FD: final flush → asr_end
-    FD->>PY: 剩余尾音转写
+    HK->>OR: drain 120ms 尾音 → mic.end_feed
     OR->>OV: hide_overlay + LEVEL_FIXED 归零
     OR->>PY: session_record → xifeng.db
 ```
 
-> **历史 bug**：旧版 `wait_for_press` 内层循环一直等到热键松开才返回，
-> 导致 `mic.begin()`（feeder / 电平 / 识别）全部推迟到松手，表现为"动效松手才动、
-> 识别只在松手后发生"。现在按下即返回，组合键与松手由 `run()` 的循环处理。
+> **历史 bug**：旧 `wait_for_press` 内层循环等到热键松开才返回，导致
+> `mic.begin()`（feeder / 电平 / 识别）全部推迟到松手，表现为"动效松手才动"。
+> 现在按下即返回，组合键与松手由 `run()` 的循环处理。

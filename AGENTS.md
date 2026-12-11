@@ -145,6 +145,9 @@ v2 后文本/VAD 规则只有 `runtime/xifeng/` 一份实现，见 §9 裁决与
 - 不要把 `python311.dll` 只放进 `python/` —— PE 加载期不搜子目录：根目录用硬链接指向
   `python/python311.dll`（或安装时把 `python\` 加 PATH，卸载清理）；`PYTHONHOME` 指向 `python/`，
   `sys.path` 追加 `runtime/`；`native/` 需在 import sherpa 前 `add_dll_directory`（重设计 §8 I1–I3）
+- 不要用系统 Python 构建 pyo3 —— 必须设 `PYO3_PYTHON` 指向 **3.11** 解释器；否则链接到 3.13，
+  安装版内嵌解释器变成 3.13.3，`xifeng.pipeline` 找不到（P5 实测）。命令：
+  `$env:PYO3_PYTHON="<uv 3.11 base>\python.exe"; pnpm tauri:build`
 - 不要在仓库目录构建 exe —— 产物继承 Low 标签，钩子失效（G24）
 - 不要带着旧进程跑构建 —— `tauri build` 前先杀 `xifeng.exe`（它锁自己的产物，
   os error 5，G37）；NSIS 安装包装不上先复制出仓库剥 Low 标签（G38 真根因）

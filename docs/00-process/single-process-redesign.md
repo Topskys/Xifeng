@@ -465,8 +465,15 @@ D:\Program Files (x86)\Xifeng\          # NSIS 实际落点
 | 打包 | ✅ 产出 `Xifeng_0.4.0_x64-setup.exe`（44.46 MiB） | `pnpm tauri:build`；先杀旧壳、产物复制出仓库 |
 | 安装布局 | ✅ 四层齐全；根目录 `python311.dll` 与 `python/python311.dll` 为同一硬链接 | 静默装到 `%TEMP%` 后 `Get-ChildItem -Force` + `fsutil hardlink list` |
 | 安装版启动 | ✅ 进程常驻不再秒退（首次曾因缺 `prepare_freethreaded_python()` 崩溃，已修） | 启动 installed `xifeng.exe` 后 10s 进程仍在 |
-| `py_call bootstrap` via CDP | ⚠ **未验证** | 安装包未暴露 9334 调试端口，需另找调试壳路径 |
-| 真实键盘 e2e | ⚠ **未验证** | 本工作区 Low 完整性（G21），钩子收不到硬件按键 |
+| `py_call bootstrap` via CDP | ✅ **通过** | 用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9334` 启动安装版（不是命令行参数），`tools/ask_boot.py 9334` 返回 `OK {...}`，`configPath` 指向真实 `%LOCALAPPDATA%\Xifeng\config.json` |
+| 真实键盘链路 | ✅ **通过（触发层）** | 仓库外安装版为 Medium；用 Medium 解释器 `key_diag.py` 确认完整性 0x2000 + 钩子自检 PASS；`keybd_event` 合成三组事件，日志依次出现「检测到热键按下」「会话开始」「组合键提交本段」「Esc 取消本段」，且每次都进入 `transcribe_audio`（无麦克风音频，故 out_chars=0） |
+| 麦克风出字 e2e | ⚠ **未验证** | 无真实语音输入/虚拟麦，只能证明触发与编排链路，不能证明识别文本注入 |
 | 延迟 P95 ≤ 1500ms | ❌ **未达标** | `bench.py --n 20`：e2e P50 1331 / P95 2405 / mean 1493ms；环境判档 **pressure**（空闲内存 1.9G），脚本自述数字不可信，须在可信环境重测 |
 
-**结论**：P1–P4 完成并提交；P5 仅通过静态门禁与安装布局验证。**性能硬指标与真实键盘链路尚未通过**，不得宣称验收完成。
+**构建坑（已修）**：必须设 `PYO3_PYTHON` 指向 CPython 3.11；否则 pyo3 链接系统 3.13，
+安装版报 `No module named 'xifeng.pipeline'`。另外 `webgui` / `asr_runtime` 仍 import
+`correction.py`，打包时不能排除该兼容模块，否则 bootstrap 同样失败。两条已写入 `AGENTS.md`
+与 `docs/02-guides/packaging.md`，`build_resources.py` 已把兼容模块一起打进 `runtime/`。
+
+**结论**：P1–P4 完成并提交；P5 已通过静态门禁、安装布局、CDP 管理接口与真实键盘触发层。
+**性能硬指标与麦克风出字 e2e 尚未通过**，不得宣称整体验收完成。

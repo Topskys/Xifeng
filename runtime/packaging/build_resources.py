@@ -27,8 +27,9 @@ VENV = RUNTIME / ".venv"
 OUT = REPO / "apps" / "desktop" / "src-tauri" / "resources"
 BASE = Path(sys.base_prefix)
 
-# 不进安装包的兼容文件（仅 CLI/测试/回滚路径）
-LEGACY_FILES = {"ipc.py", "asr_runtime.py", "correction.py"}
+# 兼容模块（ipc / asr_runtime / correction）虽非主链路，但 webgui 与
+# pipeline.session_record 仍 import，必须随包，否则 py_call bootstrap 失败。
+LEGACY_FILES: set[str] = set()
 BASE_DLLS = ("python311.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
 

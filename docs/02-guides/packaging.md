@@ -25,6 +25,9 @@ uv run python packaging/build_resources.py --clean   # v2：组装四层资源
 ```
 
 Tauri/壳侧仍用 `pnpm install` + `pnpm tauri:build`（仓库根执行）。
+> **必须设 `PYO3_PYTHON` 指向 CPython 3.11**（如
+> `$env:PYO3_PYTHON="C:\Users\<user>\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\python.exe"`）。
+> 未设时 pyo3 链接系统 3.13，安装版内嵌解释器变成 3.13.3，`xifeng.pipeline` 导入失败（P5 实测）。
 
 ⚠ **必须在 Medium 完整性进程里构建**。本仓库目录带 Low 标签，目录内 `.venv\Scripts\python.exe`
 也是 Low：产物落在仓库里会继承 Low，全局钩子收不到硬件按键（G21/G24）。构建前先杀旧壳（G37）。

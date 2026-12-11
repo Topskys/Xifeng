@@ -452,3 +452,21 @@ D:\Program Files (x86)\Xifeng\          # NSIS 实际落点
 | **P5 验收** | 合成键 e2e、延迟基准、不变量抽查 | G9（P95 ≤ 1500ms）+ G10 | 一次 |
 
 **执行顺序约束**：P1 是后续所有代码/文档改动的口径来源；P2 未绿不得进 P3；任何阶段失败按 `single-process-migration.md` §6 的局部回退思路处理（回退到 0.4.0 提交点，不恢复观察窗）。
+
+---
+
+## 13. P5 验收记录（2026-12-11）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| pytest | ✅ 439 passed | `cd runtime && uv run pytest -q` |
+| Rust 单测 | ✅ 19 passed | `cd apps/desktop/src-tauri && cargo test` |
+| 前端传输四用例 | ✅ 全过 | `pnpm check:transport` |
+| 打包 | ✅ 产出 `Xifeng_0.4.0_x64-setup.exe`（44.46 MiB） | `pnpm tauri:build`；先杀旧壳、产物复制出仓库 |
+| 安装布局 | ✅ 四层齐全；根目录 `python311.dll` 与 `python/python311.dll` 为同一硬链接 | 静默装到 `%TEMP%` 后 `Get-ChildItem -Force` + `fsutil hardlink list` |
+| 安装版启动 | ✅ 进程常驻不再秒退（首次曾因缺 `prepare_freethreaded_python()` 崩溃，已修） | 启动 installed `xifeng.exe` 后 10s 进程仍在 |
+| `py_call bootstrap` via CDP | ⚠ **未验证** | 安装包未暴露 9334 调试端口，需另找调试壳路径 |
+| 真实键盘 e2e | ⚠ **未验证** | 本工作区 Low 完整性（G21），钩子收不到硬件按键 |
+| 延迟 P95 ≤ 1500ms | ❌ **未达标** | `bench.py --n 20`：e2e P50 1331 / P95 2405 / mean 1493ms；环境判档 **pressure**（空闲内存 1.9G），脚本自述数字不可信，须在可信环境重测 |
+
+**结论**：P1–P4 完成并提交；P5 仅通过静态门禁与安装布局验证。**性能硬指标与真实键盘链路尚未通过**，不得宣称验收完成。

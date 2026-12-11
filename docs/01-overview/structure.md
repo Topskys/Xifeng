@@ -172,40 +172,51 @@ D:\Program Files (x86)\Xifeng\
     └── llm/qwen2.5-0.5b-instruct-q4_k_m.gguf  # 纠错已移除，仅历史兼容
 ```
 
-## 5. 一次会话时序（0.4.0 修正后）
+## 5. 语音处理流程图（0.4.0 当前实现）
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    participant U as 用户
-    participant HK as 钩子线程
-    participant OR as voice::run
-    participant OV as 浮窗 webview
-    participant FD as 喂送线程
-    participant PY as PythonEngine / pipeline
-
-    U->>HK: 按下右 Ctrl
-    HK->>OR: 原子状态置位
-    OR->>OR: wait_for_press 按下即返回
-    par 并行
-        OR->>OV: show_overlay
-    and
-        OR->>OR: mic.arm + mic.start 开麦
-    end
-    OR->>FD: mic.begin 启动 feeder
-    loop 按住期间 每100ms
-        FD->>FD: 下混/重采样 → 10ms 窗峰值 → LEVEL_FIXED
-        OV->>OR: 30fps get_level
-        OR-->>OV: 当前电平 → 音柱动效
-    end
-    FD->>PY: transcribe_audio（numpy 只读视图）
-    PY-->>FD: 原始文本 → ime-post → 焦点校验 → 注入
-    U->>HK: 松开右 Ctrl
-    HK->>OR: drain 120ms 尾音 → mic.end_feed
-    OR->>OV: hide_overlay + LEVEL_FIXED 归零
-    OR->>PY: session_record → xifeng.db
+flowchart TD
+    A["用户按下右 Ctrl"] --> B["钩子状态机置位<br/>无 150ms 观察窗"]
+    B --> C["wait_for_press 按下即返回"]
+    C --> D["并行：show_overlay + mic.arm/start"]
+    D --> E["mic.begin: collecting=true<br/>启动 feeder 线程"]
+    E --> F["音频回调：i16 拷入 SPSC 环<br/>禁 IO/锁/日志/推理"]
+    F --> G["feeder 每 100ms：下混/重采样<br/>算峰值→LEVEL_FIXED（浮窗轮询）<br/>累积 pending"]
+    G --> H{"流式开启?"}
+    H -->|"是"| I["每 200ms / 段超 1200ms<br/>切段转写并注入"]
+    H -->|"否 默认"| J["只攒音频"]
+    I --> K["等松开 / 组合键 / 60s 超时"]
+    J --> K
+    K --> L{"组合键?"}
+    L -->|"是"| M["cancel=true 作废不注入"]
+    L -->|"否"| N{"松手?"}
+    N -->|"否"| K
+    N -->|"是"| O["drain 120ms 尾音"]
+    O --> P["end_feed: collecting=false<br/>join feeder → final flush"]
+    P --> Q["LEVEL_FIXED=0 + hide_overlay"]
+    Q --> R["evaluate_segment(pcm)"]
+    R --> S["PyO3 with_gil → np.frombuffer<br/>pipeline.transcribe_audio"]
+    S --> T["VAD + trim + has_speech 静音门"]
+    T --> U["SenseVoice int8 解码"]
+    U --> V{"原始文本为空?"}
+    V -->|"是"| W["不注入"]
+    V -->|"否"| X["ime_post::process 后处理"]
+    X --> Y{"清理后为空?"}
+    Y -->|"是"| W
+    Y -->|"否"| Z{"有按下时焦点快照?"}
+    Z -->|"否"| W
+    Z -->|"是"| AA["key_up 热键（带 MAGIC）"]
+    AA --> AB["snapshot_focus 焦点校验"]
+    AB --> AC["inject_ex：Unicode / VK_RETURN / 剪贴板兜底"]
+    AC --> AD{"注入成功?"}
+    AD -->|"是"| AE["session_record → xifeng.db"]
+    AD -->|"否"| W
+    M --> AF["本轮结束"]
+    W --> AF
+    AE --> AF
 ```
 
 > **历史 bug**：旧 `wait_for_press` 内层循环等到热键松开才返回，导致
 > `mic.begin()`（feeder / 电平 / 识别）全部推迟到松手，表现为"动效松手才动"。
 > 现在按下即返回，组合键与松手由 `run()` 的循环处理。
+

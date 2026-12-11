@@ -32,10 +32,10 @@ def test_single_speech_burst_detected() -> None:
     assert end >= int(1.9 * SR)
 
 
-def test_short_burst_dropped() -> None:
-    # 100ms 的咔哒声应被 min_speech_ms=250 丢弃
+def test_short_burst_kept() -> None:
+    # v2：短段不再丢弃（流式短段也可能有字），空/幻觉交给 postprocess 终 Hook。
     pcm = np.concatenate([_silence(0.3), synth_speech_like(0.1), _silence(0.3)])
-    assert vad.segment(pcm) == []
+    assert vad.segment(pcm) != []
 
 
 def test_head_pad_extends_first_segment() -> None:
@@ -198,12 +198,12 @@ def test_probs_end_after_silence_frames() -> None:
     assert raw[1][0] == 36 * WINDOW          # 第二段从重新确认处开始
 
 
-def test_probs_short_burst_dropped_by_finalize() -> None:
+def test_probs_short_burst_kept_by_finalize() -> None:
     cfg = VadConfig()
-    # 100ms 的毛刺（约 6 窗）→ 段长 < min_speech_ms=250 被丢弃
+    # v2：100ms 的短段保留（min_speech_ms=0 不过滤），由后处理判空。
     probs = [0.0] * 30 + [0.9] * 6 + [0.0] * 30
     segs = probs_to_segments(probs, cfg, WINDOW, len(probs) * WINDOW)
-    assert vad._finalize(segs, len(probs) * WINDOW, cfg) == []
+    assert vad._finalize(segs, len(probs) * WINDOW, cfg) != []
 
 
 def test_probs_close_bursts_merged() -> None:

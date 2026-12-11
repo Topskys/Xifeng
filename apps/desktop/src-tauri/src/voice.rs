@@ -26,6 +26,10 @@ const DRAIN_MS: u64 = 120;
 const SAMPLE_RATE: u32 = 16000;
 const FEED_INTERVAL_MS: u64 = 100;
 const STREAM_EVAL_MS: u64 = 200;
+/// 流式评估节奏是 200ms，但**切段不能真的每 200ms**：SenseVoice 是 offline 模型，
+/// 且 vad.py 的 `min_speech_ms=250` 会把更短的段整段丢弃，导致 streaming 恒为空。
+/// 最短窗口取 800ms（覆盖一个短句），最长 1200ms（G47 的原有上限）。
+const STREAM_MIN_SEGMENT_MS: u64 = 800;
 const STREAM_MAX_SEGMENT_MS: u64 = 1200;
 
 // ---------------------------------------------------------------- 无锁环形缓冲
@@ -456,6 +460,7 @@ fn spawn_feeder(
         let mut pending: Vec<i16> = Vec::new();
         let interval = Duration::from_millis(FEED_INTERVAL_MS);
         let eval_every = Duration::from_millis(STREAM_EVAL_MS);
+        let min_segment = SAMPLE_RATE as usize * STREAM_MIN_SEGMENT_MS as usize / 1000;
         let max_segment = SAMPLE_RATE as usize * STREAM_MAX_SEGMENT_MS as usize / 1000;
         let mut last_eval = Instant::now();
 
@@ -513,8 +518,11 @@ fn spawn_feeder(
             }
 
             let final_flush = !collecting.load(Ordering::SeqCst);
+            // 200ms 只是"检查节奏"：音频不足 STREAM_MIN_SEGMENT_MS 时攒着，
+            // 避免把 <250ms 的片段喂给 VAD/ASR（那是流式无输出的原因）。
             let due = streaming
-                && (last_eval.elapsed() >= eval_every || pending.len() >= max_segment);
+                && ((last_eval.elapsed() >= eval_every && pending.len() >= min_segment)
+                    || pending.len() >= max_segment);
             if (due || final_flush) && !pending.is_empty() {
                 if !cancel.load(Ordering::SeqCst) {
                     evaluate_segment(
@@ -790,7 +798,8 @@ pub fn run(
         crate::LEVEL_FIXED.store(0, Ordering::Relaxed);
         crate::ui::hide_overlay(&app);
 
-        if !streaming_enabled {
+        // 流式与非流式都记账：`record_segment` 已把每段结果聚合进 stats（v2）。
+        {
             let summary = {
                 let stats = mic.stream_stats.lock().unwrap();
                 (
@@ -869,6 +878,7 @@ mod tests {
     fn stream_constants_keep_committed_values() {
         assert_eq!(FEED_INTERVAL_MS, 100);
         assert_eq!(STREAM_EVAL_MS, 200);
+        assert_eq!(STREAM_MIN_SEGMENT_MS, 800);
         assert_eq!(STREAM_MAX_SEGMENT_MS, 1200);
     }
 }

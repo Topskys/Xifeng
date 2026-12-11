@@ -475,5 +475,20 @@ D:\Program Files (x86)\Xifeng\          # NSIS 实际落点
 `correction.py`，打包时不能排除该兼容模块，否则 bootstrap 同样失败。两条已写入 `AGENTS.md`
 与 `docs/02-guides/packaging.md`，`build_resources.py` 已把兼容模块一起打进 `runtime/`。
 
+### 流式无输出的根因与修复（P5 后续）
+
+- **症状**：非流式正常，流式没有任何文字。
+- **根因**：feeder 每 200ms 清空一次 `pending` 送 ASR，200ms < `vad.min_speech_ms=250`，
+  `vad.segment()` 把短段整段丢弃 → `prepare_pcm` 为空 → `transcribe_audio` 返回空串。
+- **修复**：
+  1. `voice.rs`：200ms 只作为**检查节奏**；新增 `STREAM_MIN_SEGMENT_MS=800`，
+     攒够 800ms（或到 1200ms 上限）才切段送 ASR；`final_flush` 不受限。
+  2. `vad.py`：`min_speech_ms` 默认改为 **0**，短段不再丢弃，空/幻觉由 POST_ASR
+     的 `postprocess` 终 Hook 判掉；`trim()` 的 `lead_ms=200`/`tail_ms=300` 仍是代码内
+     默认值（可经 `TrimConfig(...)` 覆盖，尚未接入 config.json）。
+  3. 流式也走 `session_record` 记账（原代码 `if !streaming_enabled` 把流式历史漏掉）。
+- 门禁：`uv run pytest` 全绿（短段相关 2 个用例改为断言"保留"）；`cargo test` 19 绿。
+- 尚未做：真实麦克风下的流式出字验证（环境无语音输入）。
+
 **结论**：P1–P4 完成并提交；P5 已通过静态门禁、安装布局、CDP 管理接口与真实键盘触发层。
 **性能硬指标与麦克风出字 e2e 尚未通过**，不得宣称整体验收完成。

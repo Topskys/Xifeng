@@ -66,7 +66,7 @@ class VadConfig:
     end_prob: float = 0.35      # Silero：退出语音的概率阈值（滞回）
     start_frames: int = 3       # 连续 3 帧确认进入说话
     end_frames: int = 16        # 连续 16 帧确认静音（能量 30ms≈480ms；Silero 32ms≈512ms）
-    min_speech_ms: int = 250    # 短于此的段整段丢弃
+    min_speech_ms: int = 0      # v2：不丢弃短段（流式下短段也有文字，交给后处理判空）
     merge_gap_ms: int = 200     # 间隔小于此合并
     pad_ms: int = 60            # 两侧保留缓冲（G4）
     head_pad_ms: int = 300      # 首段起点额外留白（G39：Silero 起音延迟会吃掉首字）
@@ -91,8 +91,9 @@ def _finalize(
     pcm_len: int,
     cfg: VadConfig,
 ) -> list[tuple[int, int]]:
-    """切分后处理（能量法与 Silero 共用）：丢弃过短 → 合并相近 → 加 padding。"""
-    # 1) 丢弃过短段
+    """切分后处理（能量法与 Silero 共用）：保留全部有声段 → 合并相近 → 加 padding。"""
+    # 1) v2：不再按 250ms 丢弃短段。短段仍送 ASR，空/幻觉由 postprocess 终 Hook 判掉；
+    #    min_speech_ms 保留为兼容字段，默认 0 表示不过滤。
     min_len = int(cfg.sample_rate * cfg.min_speech_ms / 1000)
     kept = [(s, e) for s, e in raw if e - s >= min_len]
 

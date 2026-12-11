@@ -1,222 +1,171 @@
 # 目录结构与安装包结构
 
-> 口径：2026-12-10，0.4.0 单进程 PyO3 架构。按**本机实际目录**绘制（不是设计稿）。
+> 口径：**v2 规范化设计（2026-12-11 已裁决，代码待实施）**，见
+> `../00-process/single-process-redesign.md` §7/§8。本文是目标态；代码同步完成前，
+> 0.4.0 现状仍以 `00-process/single-process-migration.md` 为准。
 > 目录用 `tree` 风格，每行注释为「作用」。
 
-## 1. 源码仓库
+---
+
+## 1. 源码仓库（目标态）
 
 ```text
 Xifeng/
-├── AGENTS.md                    # 仓库硬约束与命令入口（唯一根目录文档规范）
-├── README.md                    # 用户-facing 介绍、安装、使用
-├── CHANGELOG.md                 # 版本变更记录（0.4.0 含纠错移除说明）
-├── Cargo.toml / Cargo.lock      # crates 工作区（ime-post / ime-vad / ime-py）
-├── package.json                 # pnpm workspace 脚本入口（不在此加依赖）
-├── pnpm-workspace.yaml          # pnpm 工作区定义
-├── rust-toolchain.toml          # Rust 工具链版本
-├── .husky/                      # git hooks：commit-msg 单行 ≤50 字校验
-├── .github/workflows/           # release.yml：打 v* tag 自动构建发布
-├── bump_version.py              # 版本号批量修改脚本（6 处）
+├── AGENTS.md                    # 仓库硬约束与命令入口（唯一根级文档）
+├── README.md / CHANGELOG.md
+├── pnpm-workspace.yaml / package.json
+├── rust-toolchain.toml
+├── bump_version.py
 │
 ├── apps/desktop/                # 前端 + Tauri 壳（pnpm 包 @xifeng/desktop）
-│   ├── index.html               # Vite 入口
-│   ├── vite.config.ts           # 前端构建配置
-│   ├── package.json             # dev / build / lint / tauri:* / check:transport
-│   ├── dist/                    # 前端构建产物（tauri frontendDist）
-│   ├── scripts/
-│   │   └── transport-check.mjs  # 传输层四用例自检（HTTP / IPC / 错误 / Internals）
+│   ├── package.json / vite.config.ts / index.html
+│   ├── dist/                    # 前端构建产物（frontendDist，不进仓库）
+│   ├── scripts/transport-check.mjs
 │   ├── src/                     # React 五页 + 浮窗
-│   │   ├── main.tsx             # React 挂载入口
-│   │   ├── App.tsx              # 主壳：bootstrap、主题、心跳、toast、浮窗分流
-│   │   ├── index.css            # 全局样式（Tailwind）
-│   │   ├── api/
-│   │   │   ├── client.ts        # api.* 方法：按传输通道分发
-│   │   │   ├── transport.ts     # Tauri IPC ↔ 本地 HTTP 双通道判定
-│   │   │   ├── routes.ts        # 端点 → IPC 方法映射表
-│   │   │   ├── types.ts         # 数据契约（旧纠错字段 @deprecated 仅兼容）
-│   │   │   ├── labels.ts        # 枚举值 → 用户可见文案
-│   │   │   └── index.ts         # 统一出口
-│   │   ├── pages/
-│   │   │   ├── Stats.tsx        # 统计页
-│   │   │   ├── Models.tsx       # 模型页（LLM 选择已删除）
-│   │   │   ├── Config.tsx       # 配置页（纠错开关已删除）
-│   │   │   ├── History.tsx      # 历史页
-│   │   │   ├── About.tsx        # 关于页（纠错文案已删除）
-│   │   │   └── Overlay.tsx      # 录音浮窗：30fps 轮询 get_level 画音柱
-│   │   ├── components/          # 标题栏、按钮、徽标等复用组件
-│   │   ├── hooks/               # 防抖保存、重载、toast
-│   │   └── lib/                 # 格式化、主题、工具函数
-│   └── src-tauri/               # Rust 壳（唯一进程）
-│       ├── Cargo.toml           # pyo3(auto-initialize, 非 abi3) + tauri + cpal
-│       ├── build.rs             # tauri-build
-│       ├── tauri.conf.json      # productName=Xifeng、窗口、NSIS、resources 映射
-│       ├── icons/               # 应用图标
-│       ├── capabilities/        # Tauri 权限配置
-│       ├── nsis/hooks.nsh       # 安装落点 Xifeng、复制 python311.dll/Lib/DLLs 到根
-│       ├── resources/core/      # 打包进安装包的运行时资源（见 §3）
-│       │   ├── py/              # python311.dll + Lib + DLLs + site-packages
-│       │   └── xifeng/          # Python 包源码（pipeline.py 等）
+│   │   ├── main.tsx / App.tsx / index.css
+│   │   ├── api/ pages/ components/ hooks/ lib/
+│   └── src-tauri/               # 唯一 Cargo 包（唯一进程）
+│       ├── Cargo.toml / Cargo.lock
+│       ├── build.rs / tauri.conf.json
+│       ├── capabilities/ icons/
+│       ├── nsis/hooks.nsh       # 安装落点 + 四层资源组装 + DLL 硬链接
 │       └── src/
-│           ├── main.rs          # setup、PythonEngine 初始化、命令注册、LEVEL_FIXED
-│           ├── voice.rs         # 编排：按下→开麦→喂送→识别→后处理→注入
-│           ├── hotkey.rs        # WH_KEYBOARD_LL 实时状态机；会话开始清按键快照
-│           ├── inject.rs        # 焦点快照、SendInput(UNICODE)、剪贴板兜底、key_up
-│           ├── python_engine.rs # PyO3 边界：sys.path、with_gil、ndarray、session_record
+│           ├── main.rs          # setup、PythonEngine::init（关闭 auto-init）、命令注册
+│           ├── hotkey.rs        # WH_KEYBOARD_LL；其他/组合键提交；Esc 取消
+│           ├── voice.rs         # 会话编排（不含业务规则）
+│           ├── capture.rs       # cpal + SPSC + 下混/重采样/电平/200ms 切段
+│           ├── python_engine.rs # 唯一 FFI 边界：with_gil / ndarray 只读视图
+│           ├── inject.rs        # 焦点快照 + SendInput(UNICODE) + 剪贴板兜底
+│           ├── ui.rs            # 主窗 + 浮窗（?window=overlay）
+│           ├── tray.rs / autostart.rs
 │           ├── commands.rs      # py_call / on_utterance / get_engine_status
-│           ├── ui.rs            # 浮窗 show/hide（句柄等待重试）
-│           ├── tray.rs          # 托盘两项
-│           ├── autostart.rs     # HKCU\Run\Xifeng + 旧值迁移
-│           └── py.rs            # 遗留 NDJSON 桥，未接入 main.rs，仅参考
+│           └── metrics.rs       # e2e / ms_asr / ms_post / ms_inject 打点
 │
-├── core/                        # Python 核（uv 项目，Python 3.11）
-│   ├── pyproject.toml           # 依赖与版本 0.4.0
-│   ├── xifeng/                  # 产品运行时代码
-│   │   ├── pipeline.py          # PyO3 入口 9 函数；correct_text 恒等 no-op
-│   │   ├── bridge.py            # np.frombuffer 零拷贝音频视图
-│   │   ├── asr.py               # sherpa-onnx / SenseVoice 适配
-│   │   ├── vad.py               # Silero/能量 VAD + trim + has_speech 静音门
-│   │   ├── postprocess.py       # 文本规则基准（Rust ime-post 逐字节等价）
-│   │   ├── config.py            # config.json 原子读写 + 坏文件备份
-│   │   ├── settings.py          # 配置校验与类型转换
-│   │   ├── store.py             # SQLite 历史/统计（%LOCALAPPDATA%）
-│   │   ├── paths.py             # 数据/模型目录解析、旧版迁移
-│   │   ├── ipc.py               # 遗留 NDJSON 方法表（仅 CLI/测试）
-│   │   ├── asr_runtime.py       # 遗留会话运行时（流式常量所在，测试用）
-│   │   ├── webgui.py            # --web 调试界面 / check_update
-│   │   └── correction.py        # 已停用，文件保留兼容
-│   ├── tests/                   # 422 用例（含 PyO3 契约、parity、IPC）
-│   ├── tools/                   # build_ext.py / core_smoke.py / CDP/探针脚本
-│   ├── packaging/               # build.py（独立包）/ build_core.py（旧 sidecar）
-│   ├── fixtures/                # 测试音频（tts_short.wav 等）
-│   ├── .venv/                   # uv 环境，不进仓库
-│   └── .data/                   # 开发期数据目录，不进仓库
+├── runtime/                     # Python 业务核（uv 项目；安装到 runtime/）
+│   ├── pyproject.toml
+│   ├── xifeng/
+│   │   ├── pipeline.py          # 会话编排入口（9 函数；correct_text 兼容 no-op）
+│   │   ├── bootstrap.py         # PYTHONHOME / sys.path / os.add_dll_directory(native)
+│   │   ├── hooks.py             # PRE_ASR / POST_ASR Hook 链与注册表
+│   │   ├── bridge.py            # np.frombuffer 零拷贝只读视图
+│   │   ├── asr.py               # SenseVoice int8（唯一 ASR 实现）
+│   │   ├── vad.py               # 唯一 VAD 实现 + trim + has_speech 静音硬门
+│   │   ├── postprocess.py       # 唯一文本实现（POST_ASR 终 Hook）
+│   │   ├── config.py / settings.py / paths.py
+│   │   └── store.py             # SQLite 历史/统计
+│   ├── tests/                   # Hook 链 + 单实现回归（原 parity 测试改此）
+│   ├── tools/                   # ask_boot / CDP 探针（build_ext.py 已删）
+│   ├── packaging/               # 组装 python/ native/ runtime/ resources/ 的脚本
+│   ├── fixtures/ .venv/
+│   └── legacy/                  # 【不打包】ipc.py / asr_runtime.py / correction.py
 │
-├── crates/                      # Rust 核心（PyO3 扩展）
-│   ├── ime-post/src/lib.rs      # 文本后处理规则（注入前实际执行）
-│   ├── ime-vad/src/lib.rs       # VAD 算法（Python 基准 parity）
-│   └── ime-py/src/lib.rs        # xifeng_rs.pyd 转接层
+├── native/                      # 原生 DLL 版本清单（二进制构建期抽取，不入库）
+│   ├── versions.json            # sherpa-onnx（llama.cpp 预留，默认不打包）
+│   └── README.md
 │
-├── docs/
-│   ├── llms.txt                 # 文档入口索引
-│   ├── 05-gotchas.md            # 踩坑合集（G21/G24/G40/G47 等）
-│   ├── 00-process/              # SDLC 工件：intent/spec/plan/review/sdlc
-│   │   ├── single-process-design.md     # 单进程设计/规格
-│   │   ├── single-process-migration.md  # 迁移权威状态/交接
-│   │   └── archive/             # 历史进度报告 + 设计 docx（不作事实依据）
-│   ├── 01-overview/             # architecture / latency-budget / structure
-│   ├── 02-guides/               # quickstart / configuration / packaging / rust-env / tauri-env
-│   ├── 03-core-concepts/        # hotkey / injection / ipc-contract / pipeline / postprocess / storage
-│   ├── 04-reference/            # metrics：Trace 字段与统计口径
-│   └── reference/               # 原始素材（闲聊.md 等，不是工件）
+├── .staging/                    # 构建暂存（不入库），结构同安装目录
+│   ├── xifeng.exe · python311.dll(硬链接)
+│   └── python/ native/ runtime/ resources/ models/
 │
+├── docs/                        # llms.txt + 00-process / 01-overview / 02-guides / ...
 └── packages/                    # 预留共享 TS 包
 ```
 
-## 2. 源码 → 安装包的构建链
+**v2 已删除**：顶层 `crates/`（ime-post / ime-vad / ime-py）、根 Cargo workspace、
+`xifeng_rs.pyd` 与 `tools/build_ext.py`、`py.rs`、`core/py/`、`core/.data/`。
+
+---
+
+## 2. 源码 → 安装包构建链
 
 ```text
-core/xifeng/*.py ──────────────┐
-uv Python 3.11 Lib/DLLs ──────┼──> resources/core/ ──┐
-core/.venv/site-packages ─────┘                       │
-apps/desktop/dist (pnpm build) ──────────────────────┼──> pnpm tauri:build
-src-tauri/*.rs + nsis/hooks.nsh ─────────────────────┘        │
-                                                             ▼
-                        bundle/nsis/Xifeng_0.4.0_x64-setup.exe
-                                    │ 复制出仓库（Low 完整性）
-                                    ▼
-                        静默安装 /S → D:\Program Files (x86)\Xifeng
+runtime/xifeng/*.py ─────────────┐
+uv Python 3.11 Lib/DLLs/site-packages ─┼─> .staging/python/
+native/versions.json 抽取 DLL ─────────┼─> .staging/native/
+runtime/xifeng/（去掉 legacy/）────────┼─> .staging/runtime/
+apps/desktop/dist (pnpm build) ────────┼─> .staging/resources/
+src-tauri/*.rs + nsis/hooks.nsh ───────┼─> .staging/xifeng.exe
+                                       ▼
+                      复制出仓库（Low 标签，G24）→ NSIS 静默安装 →
+                      D:\Program Files (x86)\Xifeng
 ```
 
-## 3. 安装目录（本机实测）
+> `tauri build` 前先杀 `xifeng.exe`（G37：旧壳锁产物 os error 5）。
+
+---
+
+## 3. 安装目录（目标态）
 
 ```text
 D:\Program Files (x86)\Xifeng\
-├── xifeng.exe                   # 唯一进程：Tauri 壳 + 内嵌 CPython
-├── python311.dll                # PyO3 链接的解释器（必须在 exe 同级）
-├── python3.dll                  # CPython 稳定 ABI 转发
-├── vcruntime140.dll             # MSVC 运行库
-├── vcruntime140_1.dll
-├── uninstall.exe                # NSIS 卸载器
-├── EBWebView/                   # WebView2 运行时缓存（Tauri 自建）
-├── Lib/                 39.8MB  # Python stdlib，启动早期按 exe 目录找
-├── DLLs/                16.8MB  # Python 扩展 DLL，同上
-└── core/
-    ├── py/              207MB
-    │   ├── python311.dll        # PYTHONHOME 指向的运行时副本
-    │   ├── python3.dll
-    │   ├── vcruntime140.dll
-    │   ├── vcruntime140_1.dll
-    │   ├── Lib/         39.8MB  # stdlib（与根目录重复）
-    │   ├── DLLs/        16.8MB  # 扩展 DLL（与根目录重复）
-    │   └── site-packages/ 145MB # numpy / sherpa-onnx / llama_cpp 等依赖
-    ├── xifeng/           1.3MB  # pipeline.py / asr.py / vad.py / bridge.py ...
-    └── .data/                   # 历史遗留数据目录，不该在安装目录（G25）
+├── xifeng.exe                   # 唯一进程：Tauri + 链接 python311.dll
+├── python311.dll                # 硬链接 → python/python311.dll（PE 加载期解析，单一物理文件）
+├── vcruntime140.dll · vcruntime140_1.dll
+├── uninstall.exe · EBWebView/
+├── python/                      # 嵌入 CPython；PYTHONHOME 指向此处
+│   ├── python311.dll · python3.dll
+│   ├── DLLs/
+│   └── Lib/site-packages/       # numpy / sherpa-onnx（llama_cpp 仅预留，默认不打包）
+├── native/                      # 原生 DLL：sherpa-onnx（llama.cpp 预留）
+├── runtime/                     # xifeng Python 代码
+│   └── xifeng/
+│       ├── bootstrap.py · pipeline.py · hooks.py · bridge.py
+│       ├── asr.py · vad.py · postprocess.py
+│       └── config.py · settings.py · paths.py · store.py
+├── resources/                   # Tauri 静态资源（前端 dist）
+│   └── index.html · assets/
+└── models/                      # 仅离线开箱包（--with-models），默认空
+    ├── asr/sensevoice-small-int8/
+    └── vad/silero_vad.onnx
 ```
 
-> 冗余：`Lib/` + `DLLs/` 在根目录和 `core/py/` 各一份，约 **57MB** 重复。
-> 根目录那份用于 Python 初始化早于 `main()` 时按 exe 目录解析 prefix；
-> `core/py/` 那份用于 `prepare_embedded_python()` 设置 `PYTHONHOME` 后的导入。
-> 合并成一份是后续优化项。
+**加载期约束**：PE 导入表在 `main()` 前解析 `python311.dll`，Windows 只搜 exe 目录/系统目录/PATH，
+不搜 `python/`。方案：根目录建硬链接（零字节重复）；备选安装时把 `python\` 加入 PATH（卸载清理）。
+`bootstrap.py` 设 `PYTHONHOME=python/`、`sys.path+=runtime/`，并在 `import sherpa_onnx` 前
+`os.add_dll_directory(<install>/native)`。关闭 pyo3 auto-init 后根目录不再需要 `Lib/`、`DLLs/`，
+消除约 57MB 重复——**未经 `ask_boot` + 安装版实测不得宣称已消除**。
+
+---
 
 ## 4. 用户数据目录（与安装目录分离）
 
 ```text
 %LOCALAPPDATA%\Xifeng\
 ├── config.json                  # 设置唯一真源（原子写、坏文件备份、可手改）
-├── xifeng.db                    # 历史与统计（不存设置）
-├── xifeng.db-shm / -wal         # SQLite 临时文件
-├── xifeng.log                   # 只记长度与 outcome，禁止识别全文
-└── models/                      # 统一根 D15；安装器默认不带模型
-    ├── asr/sensevoice-small-int8/    # model.int8.onnx + tokens.txt（必需）
-    ├── vad/silero_vad.onnx           # 可选
-    └── llm/qwen2.5-0.5b-instruct-q4_k_m.gguf  # 纠错已移除，仅历史兼容
+├── xifeng.db · xifeng.db-wal · xifeng.db-shm
+├── xifeng.log                   # 只记长度与 outcome
+└── models/                      # 模型统一根（D15）
+    ├── asr/sensevoice-small-int8/
+    └── vad/silero_vad.onnx
+    # 无 llm/（纠错已移除）
 ```
 
-## 5. 语音处理流程图（0.4.0 当前实现）
+旧 `VoiceIME` 目录只允许一次性迁移 + 只读兜底；不得把新数据写回去（D21/G43）。
+
+---
+
+## 5. 一次会话流程（v2）
 
 ```mermaid
 flowchart TD
-    A["用户按下右 Ctrl"] --> B["钩子状态机置位<br/>无 150ms 观察窗"]
-    B --> C["wait_for_press 按下即返回"]
-    C --> D["并行：show_overlay + mic.arm/start"]
-    D --> E["mic.begin: collecting=true<br/>启动 feeder 线程"]
-    E --> F["音频回调：i16 拷入 SPSC 环<br/>禁 IO/锁/日志/推理"]
-    F --> G["feeder 每 100ms：下混/重采样<br/>算峰值→LEVEL_FIXED（浮窗轮询）<br/>累积 pending"]
-    G --> H{"流式开启?"}
-    H -->|"是"| I["每 200ms / 段超 1200ms<br/>切段转写并注入"]
-    H -->|"否 默认"| J["只攒音频"]
-    I --> K["等松开 / 组合键 / 60s 超时"]
-    J --> K
-    K --> L{"组合键?"}
-    L -->|"是"| M["cancel=true 作废不注入"]
-    L -->|"否"| N{"松手?"}
-    N -->|"否"| K
-    N -->|"是"| O["drain 120ms 尾音"]
-    O --> P["end_feed: collecting=false<br/>join feeder → final flush"]
-    P --> Q["LEVEL_FIXED=0 + hide_overlay"]
-    Q --> R["evaluate_segment(pcm)"]
-    R --> S["PyO3 with_gil → np.frombuffer<br/>pipeline.transcribe_audio"]
-    S --> T["VAD + trim + has_speech 静音门"]
-    T --> U["SenseVoice int8 解码"]
-    U --> V{"原始文本为空?"}
-    V -->|"是"| W["不注入"]
-    V -->|"否"| X["ime_post::process 后处理"]
-    X --> Y{"清理后为空?"}
-    Y -->|"是"| W
-    Y -->|"否"| Z{"有按下时焦点快照?"}
-    Z -->|"否"| W
-    Z -->|"是"| AA["key_up 热键（带 MAGIC）"]
-    AA --> AB["snapshot_focus 焦点校验"]
-    AB --> AC["inject_ex：Unicode / VK_RETURN / 剪贴板兜底"]
-    AC --> AD{"注入成功?"}
-    AD -->|"是"| AE["session_record → xifeng.db"]
-    AD -->|"否"| W
-    M --> AF["本轮结束"]
-    W --> AF
-    AE --> AF
+    A["按下右 Ctrl"] --> B["并行：mic.start 收音 ∥ show_overlay"]
+    B --> C["事件循环：其他/组合键、Esc、松手、60s"]
+    C --> D{"其他/组合键?"}
+    D -->|是| E["结束收音 → 提交"]
+    D -->|否| F{"松手?"} -->|是| E
+    F -->|否| G{"VAD 开启?"}
+    G -->|是| H["PRE_ASR：VAD 门切语音段"] --> J{"流式?"}
+    G -->|否| I["PCM 直达（静音硬门常驻）"] --> J
+    J -->|是| K["200ms 切段 → ASR 段级注入"] --> C
+    J -->|否| C
+    E --> M["final flush → PRE_ASR → ASR"]
+    M --> N["POST_ASR：术语 → 替换 → postprocess(必经) → 空结果门"]
+    N --> Q{"为空/drop?"} -->|是| R["Dropped 不注入"]
+    Q -->|否| S["焦点校验 → key_up(MAGIC) → SendInput"]
+    S --> T["session_record → xifeng.db + 日志"]
+    T --> U["Idle"]
+    R --> U
 ```
 
-> **历史 bug**：旧 `wait_for_press` 内层循环等到热键松开才返回，导致
-> `mic.begin()`（feeder / 电平 / 识别）全部推迟到松手，表现为"动效松手才动"。
-> 现在按下即返回，组合键与松手由 `run()` 的循环处理。
-
+> 历史 bug：旧 `wait_for_press` 内层等到松手才返回，动效松手才动；现按下即返回，
+> 提交/取消由会话循环处理（组合键语义 v2 改为提交，不再是取消）。

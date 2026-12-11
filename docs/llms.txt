@@ -6,6 +6,11 @@
 > 按住热键说话，松开出字，落在光标处。端到端 P95 ≤ 1.5s（硬指标，历史实测 582ms；
 > 单进程形态待重测）。识别与注入全程在本机完成；音频与文本不上传。
 > **运行时不再有 stdio NDJSON IPC，不再拉起 `Xifeng-Core.exe` sidecar。**
+>
+> **v2 设计（2026-12-11 已裁决，代码待实施）**：`00-process/single-process-redesign.md`。
+> 删 `crates/` 与 parity，业务收敛 `runtime/xifeng/`；流程改为「其他/组合键提交 +
+> 可选 VAD + 200ms 流式 + PRE/POST Hook」；安装目录 `python/ native/ runtime/ resources/`。
+> 本文以下 0.4.0 口径在 v2 同步完成前仍为现状，不得把 v2 写成已实现。
 
 修改任何代码前，按任务读取对应文档。延迟预算与坑位清单为强制阅读项。
 
@@ -18,12 +23,14 @@
 - 音频回调里 MUST NOT 做 IO/日志/推理/加锁/调用 Python；≥10Hz 的实时处理 MUST 留在回调之外
 - 推理 MUST 在独立线程（`spawn_blocking` / 喂送线程），GIL 由 `Python::with_gil` 持有，
   真正让出由 C 扩展自己释放；禁止 `allow_threads(with_gil(...))`
-- 注入文本 MUST 经 `postprocess`（Python 基准、Rust `ime-post` 等价实现，parity 测试锁死）；空结果不注入
+- 注入文本 MUST 经 `postprocess`（v2：`postprocess` 为 POST_ASR Hook 链不可禁用的终 Hook；
+  文本/VAD 只有 `runtime/xifeng/` 一份实现，parity 已废止）；空结果不注入
 - 换行 MUST 用 `VK_RETURN`，禁止发送 Unicode `\n`
 - 剪贴板兜底 MUST 恢复原内容；若期间剪贴板已被改写则 MUST NOT 覆盖
 - 日志 MUST NOT 记录识别文本全文
-- 触发是**单击按住**（D17）：热键左右互斥（默认右 Ctrl）；**组合键即时中断**（用户已删除 150ms 观察窗，
-  属设计变更；`05-gotchas.md` G40 旧文本已标注过时/待同步，不要恢复观察窗）
+- 触发是**单击按住**（D17）：热键左右互斥（默认右 Ctrl）；150ms 观察窗已删除且不得恢复；
+  v2 裁决：**其他/组合键 = 结束收音并提交处理**（不再作废），`Esc` 仍是唯一取消（覆盖 G40 旧语义）
+- v2：VAD 可关，但关闭时仍保留极轻静音硬门；POST_ASR 纠错仅限术语表/确定性替换 Hook，不放开模型自由改写
 - 用户数据 MUST 落 `%LOCALAPPDATA%\Xifeng`；旧 `VoiceIME` 只迁移 + 只读兜底
 
 ## 过程文档（SDLC 工件，`00-process/`）
@@ -37,6 +44,7 @@
 | `00-process/sdlc.md` | — | 本项目开发流程（闸门/反馈回路/反模式） |
 | `00-process/single-process-design` | — | 单进程 PyO3 嵌入的**已采用架构**：线程模型、接口契约、O1–O12 优化项落地标注、回滚路径 |
 | `00-process/single-process-migration` | — | 单进程迁移的**权威状态/交接**：0.4.0 已全量门禁通过并静默重装验收；纠错已移除、音量改轮询；审计证据与待办 |
+| `00-process/single-process-redesign` | — | **v2 重设计（已裁决待实施）**：删 crates/parity、runtime 单实现 + PRE/POST Hook、事件驱动流程、目录四层规范化 |
 | `00-process/archive/` | — | 历史归档：8 份进度 md + 3 份设计 docx（重复架构 docx 已删）；不实断言标注见 `archive/AUDIT_NOTES.md`；其中「双进程现状」均为历史口径 |
 
 ## 技术文档
@@ -48,10 +56,10 @@
 - `02-guides/packaging`：单进程打包（0.4.0 已本机验收）、安装目录 `Xifeng`、发版与检查更新
 - `02-guides/configuration`：外置 JSON、模型准备与功能状态（旧纠错字段仅兼容保留）
 - `02-guides/rust-env`、`02-guides/tauri-env`：Rust 与 Tauri 工具链装在哪（`D:\env`）
-- `03-core-concepts/hotkey`：热键左右互斥、组合键即时中断、取消失败时怎么诊断（观察窗已删除）
+- `03-core-concepts/hotkey`：热键左右互斥、v2 其他/组合键提交（Esc 取消）、取消失败时怎么诊断（观察窗已删除）
 - `03-core-concepts/ipc-contract`：**PyO3 调用契约（`xifeng.pipeline` 9 函数）+ 遗留 NDJSON 兼容层（仅 CLI/测试）**
 - `03-core-concepts/pipeline`：状态机、打点位置、空结果路径
-- `03-core-concepts/postprocess`：幻觉过滤、语气词三级清理、归一化（Rust 实现见 `crates/ime-post`，parity 测试锁死）
+- `03-core-concepts/postprocess`：幻觉过滤、语气词三级清理、归一化（v2：`runtime/xifeng/postprocess.py` 唯一实现 + POST_ASR Hook，parity 已废止）
 - `03-core-concepts/injection`：焦点快照、三种注入策略、失败模式
 - `03-core-concepts/storage`：SQLite 表结构、库位置、隐私边界、迁移与保留（G25）
 - `04-reference/metrics`：Trace 字段与统计口径
@@ -66,18 +74,20 @@
 |---|---|
 | `apps/desktop/` | Tauri 壳（Rust）+ React 五页界面，pnpm 包 `@xifeng/desktop` |
 | `apps/desktop/src-tauri/` | Rust 壳源码：`hotkey` / `voice` / `inject` / `python_engine` / `commands` / `ui` / `tray` / `autostart` |
-| `apps/desktop/src-tauri/src/py.rs` | 遗留 stdio NDJSON 子进程桥，未接入 `main.rs`，非运行时架构 |
-| `core/` | Python 核：ASR/VAD 推理运行时（uv 项目，入口 `run_spike.py`） |
-| `core/xifeng/` | Python 模块：`pipeline` / `bridge` / `asr` / `vad` / `postprocess` / `store` / `config`；`ipc`/`asr_runtime` 为兼容路径 |
-| `core/tests/` | pytest 用例（422 个，含 PyO3 契约测试） |
-| `core/tools/` | 开发脚本：`build_ext.py` / `core_smoke.py` / `dev-env.cmd` |
-| `core/packaging/` | `build.py`（独立 Python 包）/ `build_core.py`（遗留 core 资源脚本） |
-| `crates/` | Rust 核心（PyO3 扩展）：`ime-post` 规则 / `ime-vad` 算法 / `ime-py` 转接 |
+| `apps/desktop/src-tauri/src/` | 唯一 Cargo 包：`hotkey` / `voice` / `capture` / `python_engine` / `inject` / `ui` / `tray` / `autostart` / `metrics`（v2 无 `py.rs`） |
+| `runtime/` | Python 业务核（uv 项目，入口 `run_spike.py`；安装到 `runtime/`） |
+| `runtime/xifeng/` | `pipeline` / `bootstrap` / `hooks` / `bridge` / `asr` / `vad` / `postprocess` / `store` / `config` |
+| `runtime/legacy/` | 【不打包】`ipc.py` / `asr_runtime.py` / `correction.py`，仅 CLI/测试/回滚 |
+| `runtime/tests/` | pytest 用例（Hook 链 + 单实现回归） |
+| `runtime/packaging/` | 组装 `python/ native/ runtime/ resources/` 的构建脚本 |
+| `native/` | 原生 DLL 版本清单（二进制构建期抽取，不入库） |
+| `crates/` | **v2 已删除**（ime-post / ime-vad / ime-py 与 `xifeng_rs.pyd`） |
 | `apps/desktop/src/api/` | 前端 Tauri 命令 / HTTP 传输层 |
 
-> 嵌入式解释器直接 import core 包：`main.rs::resolve_core_dir()` 依次查
-> `XIFENG_CORE_DIR` → 资源目录 `core/xifeng/pipeline.py` → exe 同级 `core/xifeng/pipeline.py`。
-> 旧口径「打包成 `Xifeng-Core.exe` 由 `py.rs::core_dir()` 定位」已过时，仅作兼容说明。
+> 嵌入式解释器 import 路径（v2）：`bootstrap.py` 设 `PYTHONHOME=<install>/python`、
+> `sys.path += <install>/runtime`；关闭 pyo3 auto-init 后由 `PythonEngine::init` 显式初始化。
+> 根目录 `python311.dll` 是 `python/python311.dll` 的硬链接（加载期解析）；`native/` 需在
+> `import sherpa_onnx` 前 `os.add_dll_directory` 注册。旧 `Xifeng-Core.exe`/`py.rs` 口径已过时。
 
 ## 用户数据（全部在 `%LOCALAPPDATA%\Xifeng`）
 
@@ -96,6 +106,18 @@
 - **流式参数不变**：`FEED_INTERVAL_MS=100ms` / `STREAM_EVAL_EVERY_FRAMES=200ms`；CER 代价见 G47
 - **兼容保留**：`ipc.py` / `asr_runtime.py` / `--ipc` / 相关 pytest（422 passed）仍在，非运行时架构
 - **移除 LLM 纠错**：config 中 `model_correct` / `correction_prompt` / `correction_history_limit` 仅兼容、不再生效
+
+## v2 设计（2026-12-11 已裁决，代码待实施）
+
+- **删除 `crates/` 与 parity**：`runtime/xifeng/postprocess.py` / `vad.py` 为唯一实现；无 `xifeng_rs.pyd`
+- **PRE/POST Hook**：`config.json` 的 `hooks.pre_asr` / `hooks.post_asr` 决定顺序；
+  `postprocess` 是不可禁用终 Hook；纠错仅限术语表/确定性替换（不放开模型自由改写）
+- **事件驱动流程**：按下即收音 ∥ 弹窗；其他/组合键 = 结束收音并提交（`Esc` 取消）；
+  VAD 可关但静音硬门常驻；流式 200ms 切段；ASR → POST Hook → SendInput → 记账
+- **安装目录四层**：`python/`（PYTHONHOME）/ `native/`（sherpa DLL）/ `runtime/`（业务代码）/
+  `resources/`（前端）；根目录 python311.dll 硬链接；`models/` 只 `{asr,vad}`
+- **源码树**：`core/` → `runtime/`；新增 `native/` 清单与 `.staging/` 构建暂存
+- 门禁与阶段见重设计文档 §10 / §12；未同步完成前本文 0.4.0 口径仍是现状
 
 ## 原始素材
 

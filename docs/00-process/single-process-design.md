@@ -8,6 +8,10 @@
 > **更新（0.4.0）**：LLM 纠错/改写功能已移除。下文涉及纠错的行均为设计稿当时的历史描述，
 > `correct_text` 现为恒等 no-op，`model_correct` 等字段仅作兼容。
 >
+> **v2（2026-12-11 已裁决待实施）**：本文的 `crates/` / parity / 组合键作废口径已被
+> `single-process-redesign.md` §9 覆盖；删 crates，业务收敛 `runtime/xifeng/` 单实现 +
+> PRE/POST Hook，其他/组合键改为提交（`Esc` 取消）。未同步前本文仍是 0.4.0 规格。
+>
 > **来源**：`archive/Xifeng_单进程架构设计文档.docx`（两份SHA256 完全相同，重复件已删）、
 > `archive/Xifeng_单进程重构代码.docx`、`archive/Xifeng_优化重构代码.docx`。
 > 后两份是**代码清单**，本文只提炼接口契约、关键算法/不变量与 O1–O12 优化项；

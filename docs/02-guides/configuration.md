@@ -46,7 +46,10 @@ ITN 不是独立的数字开关，它与标点处理一起由 sherpa recognizer 
 
 ## LLM 纠错已移除
 
-LLM 纠错/改写功能已于 0.4.0 移除，句级识别统一经 `ime-post` 后处理后注入，无需任何纠错模型。旧配置字段仅作兼容保留。
+LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配置字段仅作兼容保留。
+> v2（已裁决待实施）：句级识别经 POST_ASR Hook 链（术语表 → 确定性替换 → `postprocess` 终 Hook）后注入；
+> 新增 `vad_enabled` / `streaming_enabled` / `hooks.pre_asr` / `hooks.post_asr` 配置项，
+> 详见 `../00-process/single-process-redesign.md` §5。纠错仅限确定性规则，不放开模型自由改写。
 
 ## 模型准备
 

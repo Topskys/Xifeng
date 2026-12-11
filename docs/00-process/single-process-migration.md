@@ -1,5 +1,8 @@
 # 单进程 PyO3 嵌入迁移 · 权威状态（0.4.0，已安装验收）
 
+> **v2（2026-12-11 已裁决待实施）**：本文仍是 0.4.0 权威状态；v2 的 crates/parity 废止、
+> 组合键提交语义、目录四层见 `single-process-redesign.md`。代码/文档同步完成前不得声称 v2 已落地。
+>
 > **状态快照：2026-12-10。本文是该主题的唯一权威状态文档。**
 > **最终验收**：0.4.0 已构建、复制出仓库、卸载旧版并静默重装到 `D:\Program Files (x86)\Xifeng`。
 > 门禁实测：`pytest 422 passed`；`cargo check -p xifeng` 通过；`cargo test -p xifeng` 20 passed；

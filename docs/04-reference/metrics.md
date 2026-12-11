@@ -21,7 +21,7 @@
 | `outcome` | enum | `Injected` / `Cancelled` / `Dropped` / `Failed` | 见下 |
 | `ms_asr` | int | ASR 调用耗时 | 含 Python 边界开销 |
 | `ms_vad` | int | Silero VAD 前向耗时（仅 `use_vad=True`；PTT 能量裁剪记在 `ms_trim`） | M1 起 |
-| `ms_post` | int | 文本清理（`ime-post`）耗时 | — |
+| `ms_post` | int | 文本清理（v2：POST_ASR Hook 链；旧 `ime-post`）耗时 | — |
 | `ms_correct` | int | `@deprecated` 旧模型纠错耗时 | 0.4.0 纠错移除后恒为 0，仅兼容旧 Trace |
 | `ms_inject` | int | 注入耗时 | 含块间 5ms 间隔 |
 | `e2e_ms` | int | 热键松开 → 注入完成 | **SLO 依据** |

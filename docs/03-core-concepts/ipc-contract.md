@@ -52,9 +52,11 @@
    无 base64、无 JSON 音频字段、无 `.tobytes()` 整段复制。
 2. **设置单一真源**：`%LOCALAPPDATA%\Xifeng\config.json`（原子写、坏文件备份）；
    DB 走 `paths.db_path()` → `%LOCALAPPDATA%\Xifeng\xifeng.db`。禁止写回 SQLite `settings` 表。
-3. **后处理归属**：ASR 只出原文；`ime_post::process` 在 Rust 侧执行，与 `postprocess.py` 逐字节等价；
+3. **后处理归属（v2）**：ASR 只出原文；POST_ASR Hook 链在 Python 侧执行，
+   `postprocess` 是不可禁用终 Hook；`crates/ime-post` 与 parity 已废止；
    空结果不注入，换行用 `VK_RETURN`。
-4. **无纠错路径**：LLM 纠错/改写已于 0.4.0 移除；`correct_text` 恒等返回原文，注入文本只经 `ime-post` 后处理。
+4. **无纠错路径**：LLM 纠错/改写已于 0.4.0 移除；`correct_text` 恒等返回原文。
+   v2：注入文本经 POST_ASR Hook（术语/替换 + `postprocess` 终 Hook），纠错仅限确定性规则。
 5. **注入纪律**：注入前 `snapshot_focus()` 校验焦点仍在快照窗口；提权目标显式失败；
    剪贴板兜底恢复原内容；日志只记长度/耗时/outcome。
 6. **语言显式**：zh/en/ja/ko/yue；换语言重建 recognizer。

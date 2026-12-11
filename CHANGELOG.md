@@ -1,3 +1,13 @@
+## Unreleased（v2 设计已裁决，代码待实施）
+
+> 仅记录设计裁决，不代表已实现；落地清单见 `docs/00-process/single-process-redesign.md` §12。
+
+* **arch:** 删除顶层 `crates/` 与 parity；文本/VAD 只有 `runtime/xifeng/` 单实现；不再构建 `xifeng_rs.pyd`
+* **arch:** `core/` → `runtime/`；安装目录改 `python/ native/ runtime/ resources/` 四层；根目录 `python311.dll` 硬链接
+* **pipeline:** ASR 前后新增 PRE/POST Hook 中间件；`postprocess` 为不可禁用终 Hook；术语/替换为确定性规则，不放开 LLM 自由改写
+* **hotkey:** 其他/组合键改为「结束收音并提交处理」，`Esc` 仍为唯一取消（覆盖旧"作废"语义）
+* **vad:** VAD 可配置开关，关闭时仍保留静音硬门；流式 200ms 切段 + 段去重
+
 ## [0.4.0](https://github.com/Topskys/Xifeng/compare/v0.3.0...v0.4.0) (2026-12-10)
 
 > 打包与安装已在本机验收（0.4.0 静默重装、单进程启动、`py_call` 通）；P95 基准环境不可信，不宣称性能提升。

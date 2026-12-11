@@ -11,7 +11,11 @@
 2. `SendInput(KEYEVENTF_UNICODE)` 在记事本 / VSCode / 微信里的实际成功率
 3. 端到端 e2e 延迟分布（P50/P95）
 
-> `crates/` 的 Rust 实现是正式路径；Python 侧保留逐字节等价的基准实现（parity 测试锁死）。
+> **v2（已裁决待实施）**：`core/` → `runtime/`；`crates/` 与 parity 已删除，
+> `runtime/xifeng/postprocess.py` / `vad.py` 是唯一实现；新增 `hooks.py` PRE/POST 链。
+> 详见 `docs/00-process/single-process-redesign.md`。以下 0.4.0 口径在代码同步前仍为现状。
+>
+> 旧口径：`crates/` 的 Rust 实现是正式路径；Python 侧保留逐字节等价的基准实现（parity 测试锁死）。
 
 ## 环境
 
@@ -151,7 +155,7 @@ Tk 窗口能否收到按键（判据）、以及按住 Ctrl 的真实时长。
 |---|---|
 | `xifeng/trace.py` | Trace 结构、JSONL 落盘、分位数 |
 | `xifeng/postprocess.py` | 幻觉过滤 / 语气词 / 归一化（Rust 侧的行为基准） |
-| `xifeng/vad.py` | 能量 VAD 基准实现（壳侧用 Rust `ime-vad` + Silero，parity 测试锁死） |
+| `xifeng/vad.py` | 能量 VAD 基准实现（0.4.0 历史：壳侧用 Rust `ime-vad` + Silero，parity 锁死；v2 后为唯一实现，无 parity） |
 | `xifeng/asr.py` | ASR 适配层：mock / sherpa / auto |
 | `xifeng/hotkey.py` | 源码调试用的全局 PTT（正式触发在壳里） |
 | `key_diag.py` | 按键链路诊断：环境/钩子两种线程模型/Tk 判据 |

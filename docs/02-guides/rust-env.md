@@ -86,7 +86,11 @@ cargo new D:\temp\smoke; cd D:\temp\smoke; cargo build   # Finished dev profile 
 
 # PyO3 扩展 `xifeng_rs`
 
-Python 主流程不重写，Rust 以**扩展模块**参与：`crates/ime-post` 放规则，`crates/ime-py`
+> v2（已裁决待实施）：`crates/` 与 PyO3 扩展 `xifeng_rs.pyd` 已删除，`build_ext.py` 不再使用；
+> Rust 只保留 Tauri 壳（唯一 Cargo 包），文本/VAD 规则在 `runtime/xifeng/`。
+> 以下 0.4.0 口径在代码同步前仍为现状。
+
+Python 主流程不重写，Rust 以**扩展模块**参与（历史口径）：`crates/ime-post` 放规则，`crates/ime-py`
 只做 Python 签名 ↔ Rust 的转接（cdylib → `xifeng_rs.pyd`）。
 
 ## 构建

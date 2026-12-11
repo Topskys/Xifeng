@@ -6,7 +6,8 @@
 直接调用 `xifeng.pipeline`；**没有 `Xifeng-Core.exe` sidecar，也没有运行时 NDJSON IPC**
 （`plan.md` D28 取代 D14/D16）。热键、采集、VAD、后处理、注入、浮窗、托盘都在壳里；
 Python 只做 ASR/VAD。`core/` 放 Python 源码，`apps/desktop/` 放 Tauri 壳，
-`crates/` 放 PyO3 扩展。打包与安装验收**待验证**。
+`crates/` 放 PyO3 扩展（**v2 已删除**：业务收敛 `runtime/xifeng/`，安装目录四层）。
+打包与安装验收**待验证**；v2 口径见 `../00-process/single-process-redesign.md`。
 
 ## A. 用安装包（不需要开发环境）
 
@@ -73,7 +74,7 @@ uv sync
 uv run pytest
 ```
 
-期望：`390 passed`（2026-12-06，含 Rust/Python parity，需先构建扩展）。
+期望：`390 passed`（2026-12-06 历史口径，含 parity；v2 后 parity 测试改单实现回归，无扩展需构建）。
 
 ### 3. 先看文本清理（不需要模型、不打字）
 

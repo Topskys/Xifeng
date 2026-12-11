@@ -2,7 +2,11 @@
 
 一次输入从按键到出字，经过哪些状态、在哪里打点、出错往哪走。
 
-实现基准：`core/xifeng/pipeline.py`（M0 顺序链路）；Rust 侧 `crates/ime-core`。
+> v2（已裁决待实施）：实现在 `runtime/xifeng/pipeline.py` + `hooks.py`，删 `crates/` 与 parity；
+> 其他/组合键 = 结束收音并提交（`Esc` 取消）；ASR 前后 PRE/POST Hook。详见
+> `../00-process/single-process-redesign.md`。以下 0.4.0 口径在代码同步前仍为现状。
+
+实现基准：`runtime/xifeng/pipeline.py`（v2 目标）；旧 `core/xifeng/pipeline.py`；Rust 侧 `crates/ime-core` 已废止。
 
 ## 状态机
 

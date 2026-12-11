@@ -25,7 +25,9 @@ Scope: **仅 M0**。GUI / LLM 纠错 / 模型热切换不在本文件范围内�
 >
 > **再修订（2026-12-10，D28 / 0.4.0）**：架构改为**单进程 PyO3 嵌入**——Rust 宿主内嵌
 > CPython，`PythonEngine` 直接调用 `xifeng.pipeline`，**运行时不再有 stdio NDJSON IPC、
-> 不再拉起 `Xifeng-Core.exe` sidecar**。组合键 150ms 观察窗由用户删除，改为即时中断状态机。
+> 不再拉起 `Xifeng-Core.exe` sidecar**。组合键 150ms 观察窗由用户删除。
+> **v2（已裁决待实施）**：其他/组合键改为「结束收音并提交处理」（`Esc` 取消）；
+> 删 `crates/` 与 parity，`runtime/xifeng/` 单实现 + PRE/POST Hook。详见 `single-process-redesign.md`。
 > 上述 D14/D16 的「Tauri 壳 + Python sidecar」与本文 §3/§4 的跨进程接口描述均为**历史口径**；
 > 现行契约见 `01-overview/architecture.md` 与 `03-core-concepts/ipc-contract.md` §1。
 > 流式参数（100ms/200ms）保持不变；P95 硬指标仍是 ≤1500ms。

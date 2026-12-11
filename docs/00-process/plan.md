@@ -5,6 +5,9 @@ Spec: `spec.md`（2026-10-28）
 判据: `spec.md` §7（A0-1 ~ A0-7）
 
 > **更新（0.4.0）**：LLM 纠错/改写功能已移除，句级识别直接经 `ime-post` 后处理注入。
+> **v2（2026-12-11 已裁决待实施）**：见 `single-process-redesign.md`（删 crates/parity、
+> `core/`→`runtime/`、组合键提交、PRE/POST Hook、安装目录四层）。下方 D1–D28 为历史决策，
+> 其中 parity 与"组合键作废"口径已被 v2 §9 覆盖。
 > 下文 0.23 行、D12/D15/D16/D24/D26 等条目中的纠错内容均为**历史决策记录**，
 > `model_correct` / `correction_prompt` / `correction_history_limit` 仅作兼容、不再生效。
 

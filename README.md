@@ -6,6 +6,11 @@
 0.4.0 起是**单进程**架构：Tauri/Rust 壳内通过 PyO3 内嵌 CPython 3.11，直接调用
 `xifeng.pipeline`；不再有 `Xifeng-Core.exe` sidecar，也不再有运行时 stdio NDJSON IPC。
 
+> **v2 设计（已裁决待实施）**：删 `crates/`，业务收敛到 `runtime/xifeng/`；流程改为
+> 「按下即收音 ∥ 弹窗 → 其他/组合键提交 → 可选 VAD/200ms 流式 → ASR → PRE/POST Hook → 注入」。
+> 安装目录改为 `python/ native/ runtime/ resources/` 四层。详见
+> [重设计文档](docs/00-process/single-process-redesign.md)。以下 0.4.0 口径在代码同步前仍为现状。
+
 ```
   按住右 Ctrl          说话            松开
      │                  │                │
@@ -13,8 +18,9 @@
 ┌──────────────────────────────────────────────────┐
 │ xifeng.exe（唯一进程：Tauri 2 + Rust + 内嵌 CPython）│
 │  热键状态机 → cpal 采集 → SPSC 无锁环形缓冲        │
-│  → 喂送线程 → PyO3 零拷贝 ndarray → ASR            │
-│  → ime-post 后处理 → 焦点校验 → SendInput 注入     │
+│  → PyO3 零拷贝 ndarray → PRE Hook → VAD(可选)      │
+│  → ASR → POST Hook(术语/替换→postprocess)          │
+│  → 焦点校验 → SendInput 注入 → session_record      │
 └───────────────┬──────────────────────────────────┘
                 ▼
        历史 / 统计 → xifeng.db
@@ -87,7 +93,7 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 | 按住右 Ctrl 说话 | 开始录音，浮窗显示音量，松开发起识别并注入 |
 | 录音中按 `Esc` | 取消本次，不注入 |
 | 按住左 Ctrl | 不触发（左右互斥） |
-| `Ctrl` + 其它键 | 不触发（组合键即时中断） |
+| `Ctrl` + 其它键 | v2：结束收音并提交识别/注入（不再作废）；`Esc` 才是取消 |
 | 单次录音上限 | 60 s，超出自动截断 |
 | 按住不足 250 ms | 判定误触，整段丢弃 |
 | 托盘图标 | 显示主界面 / 退出 |
@@ -132,23 +138,23 @@ uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoi
 
 | 进程 | 实现 | 职责 |
 |---|---|---|
-| `xifeng.exe`（唯一） | Tauri 2 + Rust + PyO3 内嵌 CPython 3.11 | 热键实时状态机（按下即开麦、组合键即时中断）、cpal 采集与 drain、`ime-post` 后处理、`SendInput` 注入、浮窗、托盘、自启；ASR/VAD 经同进程 FFI 调用 `xifeng.pipeline` |
+| `xifeng.exe`（唯一） | Tauri 2 + Rust + PyO3 内嵌 CPython 3.11 | 热键状态机（按下即开麦、其他/组合键提交）、cpal 采集与 200ms 切段、`SendInput` 注入、浮窗、托盘、自启；PRE/POST Hook、ASR/VAD、后处理经同进程 FFI 调用 `runtime/xifeng/` |
 
 **没有第二个进程**：`Xifeng-Core.exe` sidecar 与 stdio NDJSON IPC 已退出运行时。
-`core/xifeng/ipc.py` / `asr_runtime.py` / CLI `--ipc` 及相关 pytest 仍在，只是**测试/CLI 兼容路径**。
+v2 后 `runtime/legacy/ipc.py` / `asr_runtime.py` / CLI `--ipc` 仅作**测试/CLI/回滚兼容路径**，不打包。
 接口契约见 [ipc-contract.md](docs/03-core-concepts/ipc-contract.md)（PyO3 调用契约 + 遗留兼容层）。
 
 ### 数据流
 
 ```mermaid
 flowchart LR
-    H["WH_KEYBOARD_LL<br/>实时状态机 + 组合键即时中断"] --> V["voice 编排<br/>Tauri 壳"]
+    H["WH_KEYBOARD_LL<br/>状态机 + 其他/组合键提交"] --> V["voice 编排<br/>Tauri 壳"]
     V -->|按下即| M["cpal 开麦<br/>按需"]
     V -->|并行| O["录音浮窗<br/>?window=overlay"]
     M --> R["SPSC 无锁环形缓冲"]
     R --> T["喂送线程<br/>下混+重采样 16k"]
-    T -->|"np.frombuffer 只读视图"| P["PythonEngine.transcribe<br/>xifeng.pipeline.transcribe_audio"]
-    P -->|原始文本| Q["ime-post<br/>幻觉/语气词/归一化"]
+    T -->|"np.frombuffer 只读视图"| P["PRE_ASR Hook → VAD(可选) → ASR<br/>POST_ASR Hook"]
+    P -->|最终文本| Q["术语/替换 → postprocess<br/>空结果门"]
     Q --> I["焦点校验 + SendInput 注入<br/>剪贴板兜底"]
     I --> D[("xifeng.db<br/>历史/统计")]
     E["py_call（Tauri 命令）<br/>spawn_blocking → pipeline 方法"] -.->|管理接口| P
@@ -176,16 +182,18 @@ onnxruntime 池  ─ ASR 解码（num_threads=8，C 扩展内部释放 GIL）
 > **崩溃风险**：单进程共享地址空间，原生段错误仍会带崩主进程。`catch_unwind`/看门狗属于
 > 后续优化，尚未实现。
 
-### 双实现 + parity 锁
+### 单实现 + Hook 链（v2）
 
-`crates/ime-post`（文本规则）与 `crates/ime-vad`（VAD 算法）是 Rust 实现，
-`core/xifeng/postprocess.py`、`vad.py` 是**行为基准**。两条路径都在用：
+v2 裁决后**没有双实现**：`runtime/xifeng/postprocess.py` 与 `runtime/xifeng/vad.py`
+是唯一真源，`crates/`、`xifeng_rs.pyd` 与 parity 测试已废止（旧 `test_postprocess_parity.py`
+改为单实现回归测试）。业务功能通过两条有序 Hook 链增量添加：
 
-- 壳**直接 cargo 链接** `ime-post`（注入前清理不经过 Python）；
-- Python 侧经 **PyO3**（`xifeng_rs.pyd`）用同一份 Rust 代码，无扩展时静默回退纯 Python。
+- **PRE_ASR**：`vad_gate`（可关）、首段 300ms padding、静音硬门（常驻）
+- **POST_ASR**：`terminology`（专业术语表）→ `replacement`（确定性替换）→
+  `postprocess`（**不可禁用的终 Hook**，幻觉/语气词/归一化）→ `empty_drop`
 
-规则改动 MUST 两边同步，由 `test_postprocess_parity.py` / `test_vad_parity.py`
-（黄金用例 + 随机 fuzz × 多组配置）逐字节锁死。
+顺序由 `config.json` 的 `hooks.pre_asr` / `hooks.post_asr` 决定。"纠错"仅限确定性规则，
+**不放开模型自由改写**（LLM 纠错已于 0.4.0 移除）。改规则必须跑 golden 用例。
 
 ---
 
@@ -251,14 +259,13 @@ ASR 后端，继续调这几个常量是徒劳。详见 [G47](docs/05-gotchas.md
 前置：Windows x64、[uv](https://docs.astral.sh/uv/)、Node/pnpm、Rust 工具链、WebView2。
 
 ```bash
-# Python 侧
-cd core
+# Python 侧（v2：core/ → runtime/，无 build_ext.py）
+cd runtime
 uv sync
-uv run python tools/build_ext.py --release   # 编 Rust 扩展 xifeng_rs.pyd
-uv run pytest                                # 422 个用例
+uv run pytest                                # 当前 0.4.0：422 个；v2 增补 Hook 链测试
 
-# 遗留兼容冒烟（可选；非运行时架构）
-uv run python tools/core_smoke.py
+# 内嵌 Python 健康检查（无 sidecar）
+uv run python tools/ask_boot.py 9334
 
 # 壳 + 前端（回仓库根）
 cd ..
@@ -267,8 +274,7 @@ pnpm build                                   # 前端
 pnpm tauri:build                             # → bundle/nsis/Xifeng_0.4.0_x64-setup.exe（已本机验收）
 ```
 
-Rust 门禁：`cargo test -p ime-post -p ime-vad`（21 + 17）、
-`cargo test --bin xifeng --manifest-path apps/desktop/src-tauri/Cargo.toml`。
+Rust 门禁：`cd apps/desktop/src-tauri && cargo test`（v2 后不再有 `-p ime-post/-p ime-vad`）。
 
 开发时可直接跑 Python 调试界面：`uv run python run_spike.py --web`（五页）或 `--tray`。
 
@@ -282,8 +288,9 @@ Rust 门禁：`cargo test -p ime-post -p ime-vad`（21 + 17）、
 版本号在**六处**必须一致，改一处要改全部：
 
 ```
-Cargo.toml · apps/desktop/src-tauri/Cargo.toml · package.json
-apps/desktop/src-tauri/tauri.conf.json · core/pyproject.toml · core/xifeng/__init__.py
+apps/desktop/src-tauri/Cargo.toml · package.json
+apps/desktop/src-tauri/tauri.conf.json · runtime/pyproject.toml · runtime/xifeng/__init__.py
+（v2：删除根 Cargo.toml workspace，不再多处维护 Rust 版本）
 ```
 
 ```bash
@@ -305,14 +312,15 @@ pnpm release            # gh CLI 建 Release 并附两个资产
 Xifeng/
 ├── apps/desktop/        # Tauri 壳 + React 五页（pnpm 包 @xifeng/desktop）
 │   ├── src/             # 页面、hooks、lib、api（Tauri 命令 / HTTP 传输层）
-│   └── src-tauri/       # Rust 壳：hotkey / voice / inject / python_engine / commands / ui / tray
-│       └── src/py.rs    # 遗留 stdio NDJSON 桥，未接入 main.rs，非运行时
-├── core/                # Python 核（uv 项目）
-│   ├── xifeng/          # pipeline / bridge / asr / vad / postprocess / ipc / config
-│   ├── tests/           # pytest 422 个
-│   └── packaging/       # build.py（独立 Python 包）/ build_core.py（遗留 core 资源脚本）
-├── crates/              # ime-post / ime-vad / ime-py（PyO3 扩展）
-└── docs/                # 架构、延迟预算、PyO3 契约、配置、打包、踩坑
+│   └── src-tauri/       # 唯一 Cargo 包：hotkey / voice / capture / python_engine / inject / ui / ...
+├── runtime/             # Python 业务核（uv 项目；安装到 runtime/）
+│   ├── xifeng/          # pipeline / bootstrap / hooks / bridge / asr / vad / postprocess / config
+│   ├── tests/           # Hook 链 + 单实现回归
+│   └── legacy/          # 【不打包】ipc / asr_runtime / correction（回滚/测试）
+├── native/              # 原生 DLL 版本清单（二进制构建期抽取，不入库）
+├── .staging/            # 构建暂存（不入库），结构同安装目录
+└── docs/                # 架构、重设计、延迟预算、PyO3 契约、配置、打包、踩坑
+# v2 已删：crates/、根 Cargo workspace、xifeng_rs.pyd
 ```
 
 ## 文档

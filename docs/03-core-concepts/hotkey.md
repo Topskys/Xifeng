@@ -2,7 +2,11 @@
 
 一次输入的起点。默认 **按住 Ctrl 说话，松开结束**。
 
-实现基准：`core/xifeng/hotkey.py`；Rust 侧 `ime-hotkey`（rdev）必须等价。
+> v2（已裁决待实施）：**其他/组合键 = 结束收音并提交处理**，`Esc` 仍是唯一取消
+> （覆盖本文旧"作废"语义）；150ms 观察窗已删除且不得恢复。详见
+> `../00-process/single-process-redesign.md` §9 C2。以下旧口径在代码同步前仍为现状。
+
+实现基准：`runtime/xifeng/hotkey.py`（v2 目标）；旧 `core/xifeng/hotkey.py`；Rust 侧 `ime-hotkey`（rdev）已废止。
 
 ## 为什么是"按住"而不是"点一下"
 

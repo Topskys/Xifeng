@@ -25,7 +25,9 @@
 | 注入（50 字） | ~10ms（`auto` 多一次探测，实测 28–39ms） | 同左 | `clipboard` 策略 ~500ms（恢复等待，`--clipboard-restore-ms` 可调）；同进程实测 32–255ms，见 §2.2 |
 | **合计** | **≈620ms** | **≈870ms** | 带载实测最坏 649ms（PTT） |
 
-> LLM 纠错/改写功能已于 0.4.0 移除，不再占用延迟预算；句级识别直接经 `ime-post` 后处理注入。
+> LLM 纠错/改写功能已于 0.4.0 移除，不再占用延迟预算。v2（已裁决待实施）：
+> 句级识别经 PRE/POST Hook（POST 含术语/替换 + `postprocess` 终 Hook）后注入；
+> 新增 Hook 开销 MUST 在本表登记额度。详见 `../00-process/single-process-redesign.md`。
 
 > 表中 ASR 350ms 是**空载预算**。两档实测：空载 P50 329 / P95 355ms（2026-10-28，TTS 4.49s），
 > 带载 P50 485 / P95 648ms（2026-10-28，CPU ~53%）。**接受的双档口径：空载 350ms / 带载 650ms**，
@@ -167,7 +169,7 @@ LLM 纠错/改写功能已于 0.4.0 移除，原 L1 整句润色的延迟与守�
 
 ## 4.5 VAD 搬进 Rust 后的实测（2026-11-09，D13 第 2 阶段）
 
-ime-vad（能量法切分 + Silero 概率滞回 + 首尾裁剪）与 Python 版逐字节等价
+（0.4.0 历史）ime-vad（能量法切分 + Silero 概率滞回 + 首尾裁剪）与 Python 版逐字节等价
 （	ests/test_vad_parity.py 20 个用例，含真实 wav 与随机对照），耗时对比
 （ixtures/quality/03.wav，8.00s，取 300 次均值）：
 

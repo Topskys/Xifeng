@@ -2,7 +2,12 @@
 
 ASR 输出到注入之间唯一的一层。目标不是"改得更通顺"，而是**去噪**：把不该出现在光标处的内容挡掉。
 
-行为基准：`core/xifeng/postprocess.py`（Rust 侧 `ime-post` MUST 与之一致，黄金用例见 `core/tests/test_postprocess.py`）。
+> v2（已裁决待实施）：`runtime/xifeng/postprocess.py` 是**唯一实现**，是 POST_ASR Hook 链
+> 不可禁用的终 Hook；`crates/ime-post` 与 parity 已废止，parity 测试改单实现回归。详见
+> `../00-process/single-process-redesign.md`。以下旧口径在代码同步前仍为现状。
+
+行为基准：`runtime/xifeng/postprocess.py`（v2 目标）；旧 `core/xifeng/postprocess.py`，
+黄金用例见 `runtime/tests/test_postprocess.py`。
 
 ## 五步管线（顺序固定）
 

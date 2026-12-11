@@ -32,7 +32,7 @@ windows = { version = "0.58", features = [
 # 不用 abi3：abi3 会在运行时挑到系统里任意 >=3.11 的解释器（实测挑了 3.13，
 # 和随包 3.11 的 numpy/SRE 不兼容）。构建时用 PYO3_PYTHON 指到随包的 3.11，
 # 直接链 python311.lib；运行时 prepare_embedded_python() 把 core/py 放 PATH 最前。
-pyo3 = { version = "0.23", features = ["auto-initialize"] }
+pyo3 = { version = "0.23" }  # v2：关闭 auto-initialize，由 PythonEngine::init 显式初始化
 
 # v2：无项目内 Rust crate；后处理/VAD 唯一实现在 runtime/xifeng/。
 

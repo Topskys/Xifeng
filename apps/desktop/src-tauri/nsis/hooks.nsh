@@ -17,19 +17,18 @@
   ${EndIf}
 !macroend
 
-; 单进程 PyO3 链接的是 python311.dll（非 abi3，运行时挑不得版本）。
-; Windows 的 DLL 搜索不含 core\py，必须在 exe 同级放一份，否则 xifeng.exe 直接启动失败。
-; Tauri 的 resources 映射会把这些 DLL 留在 core\py 里（去重），所以这里显式复制。
+; v2：根目录 python311.dll 只需在加载期被找到，不另存一份字节。
+; 用硬链接指向 python\python311.dll；失败则退回复制（Tauri resources 已放一份）。
+; 根目录不再需要 Lib/ 与 DLLs/：PYTHONHOME 指向 python\，pyo3 已关闭 auto-initialize。
 !macro NSIS_HOOK_POSTINSTALL
   SetOutPath "$INSTDIR"
-  CopyFiles /SILENT "$INSTDIR\core\py\python311.dll" "$INSTDIR\python311.dll"
-  CopyFiles /SILENT "$INSTDIR\core\py\python3.dll" "$INSTDIR\python3.dll"
-  CopyFiles /SILENT "$INSTDIR\core\py\vcruntime140.dll" "$INSTDIR\vcruntime140.dll"
-  CopyFiles /SILENT "$INSTDIR\core\py\vcruntime140_1.dll" "$INSTDIR\vcruntime140_1.dll"
-  ; 嵌入解释器可能在 main() 之前就初始化，并按 exe 目录推导 prefix/stdlib。
-  ; 因此根目录必须自带 Lib/ 与 DLLs/，否则 "init_fs_encoding: failed to get codec"。
-  CreateDirectory "$INSTDIR\Lib"
-  CopyFiles /SILENT "$INSTDIR\core\py\Lib\*.*" "$INSTDIR\Lib"
-  CreateDirectory "$INSTDIR\DLLs"
-  CopyFiles /SILENT "$INSTDIR\core\py\DLLs\*.*" "$INSTDIR\DLLs"
+  ; python311.dll 用硬链接（零字节重复）；其余 DLL 直接复制到根目录供加载器解析。
+  Delete "$INSTDIR\python311.dll"
+  System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\python311.dll", w "$INSTDIR\python\python311.dll", p 0) .r0'
+  ${If} $0 == 0
+    CopyFiles /SILENT "$INSTDIR\python\python311.dll" "$INSTDIR\python311.dll"
+  ${EndIf}
+  CopyFiles /SILENT "$INSTDIR\python\python3.dll" "$INSTDIR\python3.dll"
+  CopyFiles /SILENT "$INSTDIR\python\vcruntime140.dll" "$INSTDIR\vcruntime140.dll"
+  CopyFiles /SILENT "$INSTDIR\python\vcruntime140_1.dll" "$INSTDIR\vcruntime140_1.dll"
 !macroend

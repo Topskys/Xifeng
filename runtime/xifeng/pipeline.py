@@ -20,6 +20,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import bootstrap  # noqa: F401 - 必须在 numpy/sherpa import 前注册 native DLL 目录
 import numpy as np
 
 from . import asr, bridge, config, hooks, inject as inject_mod, paths, postprocess, settings

@@ -1,5 +1,12 @@
 # 打包与交付
 
+> **v2（2026-12-11 已裁决，代码已落地）**：安装目录改四层 `python/ native/ runtime/ resources/`；
+> pyo3 关闭 `auto-initialize`，`PythonEngine::init` 显式 `prepare_freethreaded_python()`；
+> `PYTHONHOME=python/`，`sys.path+=runtime/`，`native/` 由 `xifeng/bootstrap.py` 注册 DLL 目录；
+> 根目录 `python311.dll` 是 `python/python311.dll` 的硬链接（NSIS 钩子创建，失败退回复制）。
+> 资源由 `runtime/packaging/build_resources.py --clean` 组装；`pnpm tauri:build` 已实测产出安装包，
+> 静默安装后四层布局与硬链接均验证通过。详见 `../00-process/single-process-redesign.md` §8。
+>
 > **现行目标形态（0.4.0，单进程 PyO3 嵌入）**：`xifeng.exe` 一个进程，启动时在 Rust 宿主内
 > 初始化 CPython 并直接调用 `xifeng.pipeline`；**运行时不再 spawn `Xifeng-Core.exe` sidecar、
 > 不再有 stdio NDJSON IPC**。
@@ -12,8 +19,9 @@
 ## 前置
 
 ```bash
-cd core
+cd runtime
 uv sync
+uv run python packaging/build_resources.py --clean   # v2：组装四层资源
 ```
 
 Tauri/壳侧仍用 `pnpm install` + `pnpm tauri:build`（仓库根执行）。
@@ -42,11 +50,13 @@ xifeng.exe（Tauri setup）
   → 语音会话直接函数调用（无管道、无子进程）
 ```
 
-壳侧 `main.rs::resolve_core_dir()` 依次查：`XIFENG_CORE_DIR` → 资源目录 `core/xifeng/pipeline.py`
-→ exe 同级 `core/xifeng/pipeline.py`。`resolve_model_dir()` 依次查 `XIFENG_MODELS_DIR` →
+壳侧 `main.rs::resolve_core_dir()` 依次查：`XIFENG_CORE_DIR` → 资源目录 `runtime/xifeng/pipeline.py`
+→ exe 同级 `runtime/xifeng/pipeline.py`。`resolve_model_dir()` 依次查 `XIFENG_MODELS_DIR` →
 `%LOCALAPPDATA%\Xifeng\models` → `resource_dir/models`（离线包兜底）。
-**资源布局已实测对齐**：`core/xifeng/pipeline.py` + `core/py/{python311.dll,Lib,DLLs,site-packages}`；
-安装器钩子把 `python311.dll` 等复制到 exe 同级、`Lib/`/`DLLs/` 复制到安装根目录（Python 初始化早于 `main()`）。
+**v2 资源布局（已实测）**：`python/{python311.dll,DLLs,Lib/site-packages}` +
+`native/{sherpa DLL}` + `runtime/xifeng/*.py`（不含 legacy）；安装器钩子把根目录
+`python311.dll` 硬链接到 `python/python311.dll`，其余 DLL 复制到 exe 同级。
+根目录不再放 `Lib/`、`DLLs/`（约省 57MB）。
 
 ## core 资源构建（`packaging/build_core.py`，遗留用途保留）
 
@@ -151,7 +161,7 @@ CLI（`run_spike.py --ipc` / `--web` / `--tray` 等）仍是**调试与兼容路
 ## 发版（应用内「检查更新」依赖这一步）
 
 版本号在**六处**必须一致：`apps/desktop/src-tauri/tauri.conf.json`、根 `Cargo.toml` +
-`apps/desktop/src-tauri/Cargo.toml`、`package.json`、`core/pyproject.toml` +
+`apps/desktop/src-tauri/Cargo.toml`、`package.json`、`runtime/pyproject.toml` +
 `core/xifeng/__init__.py`。改一处要改全部，否则「关于」页与检查更新比对错。
 
 ```bash

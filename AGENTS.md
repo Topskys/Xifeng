@@ -24,7 +24,8 @@ uv run python run_spike.py --web         # 打开 Web 主界面（五页）
 uv run python run_spike.py --tray        # 托盘常驻（默认按需开麦）
 uv run python run_spike.py --language en # 指定识别语言（默认读配置）
 
-# 打包（MUST 用仓库外的 Medium 解释器，见 docs/02-guides/packaging.md）
+# v2：先组装四层资源（python/ native/ runtime/），再打包
+uv run python packaging/build_resources.py --clean    # 在 runtime/ 下执行
 %TEMP%\vi-venv\Scripts\python.exe runtime\packaging\build.py
 
 # 内嵌 Python 健康检查（无 sidecar；ready→bootstrap 同进程 FFI）

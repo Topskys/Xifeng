@@ -28,14 +28,16 @@ use tauri::{Manager, State};
 /// 让打包后的嵌入式解释器找到自己那一套 CPython 3.11。
 ///
 /// 开发时 `XIFENG_CORE_DIR` 指向 uv 项目，外部已设好 `PYTHONHOME`，这里直接跳过。
-/// 安装版把完整运行时放在 `core/py/`（python311.dll + Lib + DLLs + site-packages）：
-/// 必须**在第一次 `Python::with_gil` 之前**设好 PYTHONHOME/PYTHONPATH 与 DLL 搜索目录，
-/// 否则 pyo3 会挑到系统里的其它版本（实测：系统 3.13 + cp311 的 numpy → import 失败）。
-fn prepare_embedded_python(core_dir: &std::path::Path) {
-    let py = core_dir.join("py");
-    if !py.join("python311.dll").is_file() {
-        return;
+/// v2 安装版把运行时放在 `python/`（PYTHONHOME 指向此）、业务包在 `runtime/`、
+/// 原生 DLL 在 `native/`。必须**在第一次 `Python::with_gil` 之前**设好环境变量，
+/// 否则 pyo3 会挑到系统里的其它版本（系统 3.13 + cp311 的 numpy → import 失败）。
+/// pyo3 已关闭 `auto-initialize`，首次 `with_gil` 发生在 `PythonEngine::init`。
+fn prepare_embedded_python(resource: &std::path::Path, core_dir: &std::path::Path) {
+    let py = resource.join("python");
+    if !py.join("python311.dll").is_file() && !py.join("Lib").is_dir() {
+        return; // 开发期：外部（dev-env.cmd）已设好 PYTHONHOME
     }
+    let runtime_dir = core_dir.to_path_buf(); // 业务包目录，进 PYTHONPATH
     #[cfg(windows)]
     {
         use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
@@ -51,8 +53,8 @@ fn prepare_embedded_python(core_dir: &std::path::Path) {
     if std::env::var_os("PYTHONHOME").is_none() {
         std::env::set_var("PYTHONHOME", &plain);
     }
-    let site = std::path::PathBuf::from(&plain).join("site-packages");
-    let mut paths = vec![py.clone(), site];
+    let site = std::path::PathBuf::from(&plain).join("Lib").join("site-packages");
+    let mut paths = vec![runtime_dir, site];
     if let Some(old) = std::env::var_os("PYTHONPATH") {
         paths.push(std::path::PathBuf::from(old));
     }
@@ -60,8 +62,8 @@ fn prepare_embedded_python(core_dir: &std::path::Path) {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     std::env::set_var("PYTHONPATH", &joined);
-    // pyo3 的 auto-initialize 在 Windows 上靠 PATH 找解释器：不把它放最前面，
-    // 会挑到系统 3.13，和随包的 3.11 标准库冲突（SRE module mismatch）。
+    // 解释器 DLL 在 python/：PATH 前置保证链接器与 Python 自己都找到 3.11，
+    // 不挑到系统 3.13（否则 SRE module mismatch）。
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let mut paths = vec![std::path::PathBuf::from(&plain)];
     paths.push(std::path::PathBuf::from(old_path));
@@ -369,7 +371,7 @@ fn main() {
                 let resource = app.path().resource_dir()?;
                 let core_dir = resolve_core_dir(&resource);
                 let model_dir = resolve_model_dir(&resource);
-                prepare_embedded_python(std::path::Path::new(&core_dir));
+                prepare_embedded_python(&resource, std::path::Path::new(&core_dir));
 
                 // 初始化嵌入式解释器（首次加载 SenseVoice / Silero / Qwen 并 warmup）。
                 // 模型缺失时只降级报错，不阻断 UI / 托盘 / 设置（无模型不识别）。

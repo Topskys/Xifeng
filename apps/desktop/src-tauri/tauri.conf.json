@@ -42,11 +42,9 @@
             "icons/icon.ico"
         ],
         "resources": {
-            "resources/core/": "core/",
-            "resources/core/py/python311.dll": "python311.dll",
-            "resources/core/py/python3.dll": "python3.dll",
-            "resources/core/py/vcruntime140.dll": "vcruntime140.dll",
-            "resources/core/py/vcruntime140_1.dll": "vcruntime140_1.dll"
+            "resources/python/": "python/",
+            "resources/native/": "native/",
+            "resources/runtime/": "runtime/"
         },
         "windows": {
             "nsis": {

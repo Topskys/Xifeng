@@ -46,15 +46,21 @@ impl PythonEngine {
             return Ok(());
         }
 
+        // v2：pyo3 已关闭 auto-initialize，必须显式初始化解释器（环境变量已在
+        // main.rs::prepare_embedded_python 中设置好）。
+        pyo3::prepare_freethreaded_python();
         Python::with_gil(|py| -> PyResult<()> {
             let sys = py.import("sys")?;
             let ver: String = sys.getattr("version")?.extract()?;
             let exe: String = sys.getattr("executable")?.extract()?;
             eprintln!("[engine] 嵌入解释器：{ver} ({exe})");
-            // 开发：`core_dir` 就是 uv 项目根；安装版：`core_dir/py/site-packages`
-            // 里是随包分发的 numpy/sherpa/llama 等依赖。两条都加，重复无害。
+            // 开发：`core_dir` 就是 uv 项目根；安装版：`core_dir` 是 runtime/，
+            // 依赖在同级 `python/Lib/site-packages`。两条都加，重复无害。
             let site_packages = std::path::Path::new(core_dir)
-                .join("py")
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(core_dir))
+                .join("python")
+                .join("Lib")
                 .join("site-packages")
                 .to_string_lossy()
                 .into_owned();

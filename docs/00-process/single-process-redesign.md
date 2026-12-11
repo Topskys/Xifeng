@@ -1,12 +1,14 @@
-# 单进程 + Hook 中间件架构 · 规范化重设计（v2 · 决策已裁决，待实施）
+# 单进程 + Hook 中间件架构 · 规范化重设计（v2 · P1–P4 已实施，P5 待验收）
 
-> **定位**：SDLC 设计工件（**设计已定稿，代码与硬约束同步待实施**）。v2 按用户裁决重做：
+> **定位**：SDLC 设计工件（**P1–P4 已落地并提交：文档同步、core→runtime、删 crates/parity、
+> Hook 链、事件编排、关闭 auto-init 与四层安装目录**；P5 真实 e2e/延迟待验收）。v2 按用户裁决重做：
 > **删除顶层 `crates/`（ime-post / ime-vad / ime-py）**，文本与 VAD 处理回归 `runtime/xifeng/`，
 > 采集/注入留在 Tauri 壳；处理流程改为「按下即收音 + 弹窗 → 事件驱动结束 → 可选 VAD 门 →
 > 可选 200ms 流式 → ASR → **PRE/POST Hook 中间件** → 注入 → 记账」。
 > 采用后需同步 `AGENTS.md`、`llms.txt`、`01-overview/architecture.md`、`01-overview/structure.md`、
 > `03-core-concepts/*`，并按 §10 门禁逐项证明。
-> **本文不是现状描述；代码与 `AGENTS.md`/`llms.txt` 同步完成前，现行口径仍以 0.4.0 为准。**
+> P1–P4 已提交；`AGENTS.md`/`llms.txt`/架构与打包文档已同步。P5（真实键盘 e2e、延迟基准、
+> `py_call` CDP 验证）尚未完成；CDP 9334 端口在安装包中未暴露，相关验证待补。
 >
 > **与 v1 的差异**：v1 保留 `crates/` 与 parity 约束；v2 全部移除，改用单实现 + Hook 链。
 > 硬约束变更已在 §9 裁决，代码与文档同步待实施（§12）。

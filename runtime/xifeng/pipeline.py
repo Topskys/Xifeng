@@ -430,6 +430,7 @@ class _Engine:
         self.threads = asr.DEFAULT_THREADS
         self.use_itn = asr.DEFAULT_USE_ITN
         self.trim_silence = True
+        self.vad_enabled = True  # v2：VAD 门开关（静音硬门始终生效）
         self.model_correct = False   # 已忽略：兼容旧 config 的字段，不再触发任何模型加载
         self.store_text = True
         self.correction_history_limit = 10   # 已忽略：仅兼容保留
@@ -466,6 +467,7 @@ class _Engine:
         self.language, self.threads, self.use_itn = lang, threads, use_itn
         self.model_dir = new_dir
         self.trim_silence = bool(s.trim_silence)
+        self.vad_enabled = bool(getattr(s, "vad_enabled", True))
         # 以下三项兼容保留：LLM 纠错已移除（0.4.0），config 键值不再生效
         self.model_correct = bool(s.model_correct)
         self.store_text = bool(s.store_text)
@@ -561,13 +563,14 @@ class _Engine:
                 # ASR 推理，与旧基准逐字节同源（tests/test_vad.py 覆盖）。
                 prepared, _ = prepare_pcm(
                     arr,
-                    use_vad=self._vad is not None and sample_rate == 16000,
+                    use_vad=self.vad_enabled and self._vad is not None and sample_rate == 16000,
                     vad=self._vad,
                     vad_cfg=vadlib.VadConfig(sample_rate=sample_rate),
                     trim_silence=self.trim_silence,
                     sample_rate=sample_rate,
                 )
-                if prepared.size == 0:
+                # 静音硬门常驻（v2 C4）：VAD 可关，但全静音绝不送 ASR，防幻觉。
+                if prepared.size == 0 or not vadlib.has_speech(prepared, sample_rate=sample_rate):
                     text = ""
                 else:
                     # ndarray 直传：np.frombuffer 内部是视图，没有 .tobytes() 整段复制。

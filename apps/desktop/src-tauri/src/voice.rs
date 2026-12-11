@@ -542,8 +542,8 @@ fn wait_for_press(
     mic: &mut Mic,
     app: &AppHandle,
     theme: &str,
-    resident_mic: bool,
-) -> Option<(Instant, Option<FocusSnapshot>)> {
+    _resident_mic: bool,
+) -> Option<(Instant, Option<FocusSnapshot>, bool)> {
     let poll = Duration::from_millis(hotkey::POLL_MS);
     loop {
         // 状态机从空闲开始；旧会话的组合键标志不能带进来。
@@ -576,7 +576,7 @@ fn wait_for_press(
             }
         }
 
-        let (popup_shown, popup_combo) = popup.join().unwrap_or((false, true));
+        let (_popup_shown, popup_combo) = popup.join().unwrap_or((false, true));
         let fresh = hook.drain_presses();
         // 关键：按下即返回。不能在这里等松开——run() 里的 mic.begin()（启动
         // feeder / 写音量电平 / 开始喂送）在 wait_for_press 之后，等松开才返回
@@ -586,26 +586,13 @@ fn wait_for_press(
             || popup_combo
             || fresh.iter().any(|vk| !vks.contains(vk) && *vk != VK_ESCAPE)
             || !hook.down_except(vks).is_empty();
-        if !combo {
-            // 焦点快照在开麦/弹窗之后、注入之前取；注入前还会再次校验。
-            return Some((t_down, snapshot_focus()));
-        }
-
-        // 组合键（或观察期内已松手）：静默作废，丢弃这段音频。
+        // v2：组合键不再作废，而是「结束收音并提交处理」。
+        // 焦点快照在开麦/弹窗之后取；注入前还会再次校验。
         eprintln!(
-            "[voice] 会话作废：combo={combo} popup_combo={popup_combo} still_down={}",
+            "[voice] 会话开始 combo_at_press={combo} popup_combo={popup_combo} still_down={}",
             hook.pressed(vks)
         );
-        while hook.pressed(vks) {
-            std::thread::sleep(poll);
-        }
-        mic.disarm();
-        if !resident_mic {
-            mic.stop_stream();
-        }
-        if popup_shown {
-            crate::ui::hide_overlay(app);
-        }
+        return Some((t_down, snapshot_focus(), combo));
     }
 }
 
@@ -731,7 +718,7 @@ pub fn run(
             }
         }
 
-        let Some((t_press, snap)) =
+        let Some((t_press, snap, combo_at_press)) =
             wait_for_press(&hook, &vks, &mut mic, &app, &theme, resident)
         else {
             continue;
@@ -768,16 +755,22 @@ pub fn run(
             Arc::clone(&cancel),
         );
 
-        // 等热键松开；中途出现其它键（组合键）立即取消，不再注入。
+        // v2 事件循环：其他/组合键 = 结束收音并提交处理；Esc 才是取消；松手/超时结束。
+        let commit_now = combo_at_press;
         loop {
             std::thread::sleep(Duration::from_millis(hotkey::POLL_MS));
             let fresh = hook.drain_presses();
-            let combo = hook.combo()
+            if fresh.contains(&VK_ESCAPE) {
+                eprintln!("[voice] Esc 取消本段");
+                cancel.store(true, Ordering::SeqCst);
+                break;
+            }
+            let combo = commit_now
+                || hook.combo()
                 || !hook.down_except(&vks).is_empty()
                 || fresh.iter().any(|vk| !vks.contains(vk) && *vk != VK_ESCAPE);
             if combo {
-                eprintln!("[voice] 组合键抢占，静默取消本段");
-                cancel.store(true, Ordering::SeqCst);
+                eprintln!("[voice] 组合键提交本段");
                 break;
             }
             if !hook.pressed(&vks) {

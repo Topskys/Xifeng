@@ -50,7 +50,8 @@ class Settings:
     final_punct: str = "keep"            # keep | strip
     space_between_cjk_latin: bool = True
     trim_silence: bool = True            # 裁首尾静音
-    use_vad: bool = False                # 录音段内 Silero 双阈值切分（非免按键）
+    use_vad: bool = False                # 兼容旧字段（v2 以 vad_enabled 为准）
+    vad_enabled: bool = True             # v2：VAD 门开关；关闭时仍保留静音硬门
     hotkey: str = hotkey.DEFAULT_KEY
     model_dir: str = ""                  # 空 = 用 paths.models_dir()
     threads: int = asr.DEFAULT_THREADS   # ASR 推理线程数
@@ -183,6 +184,7 @@ def from_raw(raw: dict) -> Settings:
         correction_prompt=str(get("correction_prompt") or "")[:MAX_CORRECTION_PROMPT_CHARS],
         store_text=_as_bool(get("store_text"), DEFAULTS.store_text),
         streaming_enabled=_as_bool(get("streaming_enabled"), DEFAULTS.streaming_enabled),
+        vad_enabled=_as_bool(get("vad_enabled"), DEFAULTS.vad_enabled),
     )
 
 
@@ -246,4 +248,5 @@ def update(settings: Settings, **changes: object) -> Settings:
         correction_prompt=str(s.correction_prompt or "")[:MAX_CORRECTION_PROMPT_CHARS],
         store_text=bool(s.store_text),
         streaming_enabled=bool(s.streaming_enabled),
+        vad_enabled=bool(s.vad_enabled),
     )

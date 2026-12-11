@@ -115,7 +115,7 @@ def vad_gate(ctx: Context, settings: dict[str, Any]) -> Context:
     if not vadlib.has_speech(ctx.pcm, sample_rate=ctx.sample_rate):
         ctx.drop = True
         return ctx
-    if settings.get("vad_enabled", True):
+    if settings.get("vad_enabled", settings.get("use_vad", True)):
         try:
             ctx.meta["segments"] = vadlib.segment(ctx.pcm)
         except Exception:  # noqa: BLE001 - 推理失败不拦主链路，落原文

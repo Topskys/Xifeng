@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 MODEL_SUBDIR = Path("models") / "asr" / "sensevoice-small-int8"
@@ -221,10 +222,20 @@ def migrate_legacy_data(localappdata: Path | None = None) -> list[str]:
             except OSError:
                 pass
         if not new.exists():
-            try:
-                old.rename(new)
+            # Windows 上杀毒/索引可能短暂持有刚写入的文件，rename 会瞬时失败；
+            # 重试几次再退回 copytree（228MB 模型复制很贵），避免偶发退化。
+            renamed = False
+            for attempt in range(4):
+                try:
+                    old.rename(new)
+                    renamed = True
+                    break
+                except OSError:
+                    if attempt < 3:
+                        time.sleep(0.05 * (attempt + 1))
+            if renamed:
                 actions.append("renamed")
-            except OSError:
+            else:
                 try:
                     shutil.copytree(old, new, dirs_exist_ok=True)
                     actions.append("copied")

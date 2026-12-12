@@ -66,7 +66,8 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 | `trim_lead_ms` | 200 | 0–2000 | 首尾裁剪时句首保留（防切起音） |
 | `trim_tail_ms` | 300 | 0–2000 | 句尾保留（防切韵母） |
 
-`vad_enabled=false` 只关"按语音边界切段"，**不关 `has_speech` 静音硬门**（防全静音幻觉）。
+`vad_enabled=false` 只关"按语音边界切段"；`trim` / `has_speech` 在 `prepare_pcm`
+里是共用的音频质量门——但**编码硬切模式（见下）会连这两道门一起绕过**。
 实测权衡：2s/5s 约 35% CER、首段 3.5–4.5s；1s/1.2s 约 47% CER、首段约 2.2s。
 SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
 
@@ -89,9 +90,20 @@ SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
   2s 是勉强可用下限，1s 以下 CER 约 47%。
 - **`stream_max_segment_ms: 5000`**：对齐 5s 黄金用例，ASR 约 350ms，仍在 P95 ≤1500ms 预算内。
 - **`stream_check_ms: 200`**：只决定何时检查 pending，不决定切片长度。
-- **不要关 `has_speech` 硬门**：这里关的只是按句切段，静音硬门常驻，否则底噪喂 ASR 会幻觉（C4）。
 
 > 关 VAD 换不到更短的切段，只会丢掉边界信号；真要 1s 级切段还不出错，只能换流式 ASR 后端。
+
+#### ⚠ 编码硬切会全绕过 VAD 门（偏离 C4，用户显式确认）
+
+当 `streaming_enabled=true` 且 `vad_enabled=false` 时，`transcribe_audio` 判定为
+**编码硬切模式**：原始 PCM 不经过 `vadlib.trim` / `vadlib.has_speech`，直接送 ASR
+（只保留"空 PCM 不送"这一条基本护栏）。这是用户显式选择的取舍，**偏离 v2 裁决 C4**
+（原要求静音硬门常驻防幻觉）。
+
+后果：暂停/底噪段会直接进 SenseVoice，可能注入「没。」「嗯」这类幻觉文本（实测短静音
+会话曾注入 2–4 个幻觉字）。若发现此现象，把 `vad_enabled` 改回 `true`（或关掉流式）
+即可恢复静音硬门。默认配置（`streaming_enabled=false` 或 `vad_enabled=true`）不受影响，
+静音硬门照常生效。
 
 ## 模型准备
 

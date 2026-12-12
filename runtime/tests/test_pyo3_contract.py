@@ -127,6 +127,47 @@ def test_transcribe_audio_accepts_ndarray_and_bytes(engine_stub: dict) -> None: 
     assert pipeline.transcribe_audio(raw, 16000) == "测试 文本"
 
 
+def test_hardcut_bypasses_vad_gates(
+    engine_stub: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: ANN001
+) -> None:
+    """编码硬切（streaming 开 + VAD 关）全绕过 trim/has_speech：静音也直达 ASR。"""
+    (tmp_path / "data" / "config.json").write_text(
+        json.dumps({
+            "language": "en",
+            "threads": 2,
+            "use_itn": False,
+            "streaming_enabled": True,
+            "vad_enabled": False,
+        }),
+        encoding="utf-8",
+    )
+
+    def forbidden_trim(*_a, **_k):  # noqa: ANN001, ANN202
+        raise AssertionError("硬切模式不应调用 vadlib.trim")
+
+    def forbidden_has_speech(*_a, **_k):  # noqa: ANN001, ANN202
+        raise AssertionError("硬切模式不应调用 vadlib.has_speech")
+
+    monkeypatch.setattr(vadlib, "trim", forbidden_trim)
+    monkeypatch.setattr(vadlib, "has_speech", forbidden_has_speech)
+
+    pipeline.initialize("models")
+    assert pipeline._pipeline.hardcut_bypass_vad is True  # noqa: SLF001
+    # 全静音：若门未被绕过会被判空；这里必须直达 ASR（stub 恒返回文本）
+    silence = np.zeros(16000, dtype=np.int16)
+    assert pipeline.transcribe_audio(silence, 16000) == "测试 文本"
+    assert len(engine_stub["asr_input"]) == 1  # type: ignore[arg-type]
+
+
+def test_non_hardcut_keeps_silence_gate(engine_stub: dict) -> None:  # noqa: ANN001
+    """默认（非硬切）模式仍保留静音硬门：全静音不送 ASR（C4 不被破坏）。"""
+    pipeline.initialize("models")
+    assert pipeline._pipeline.hardcut_bypass_vad is False  # noqa: SLF001
+    silence = np.zeros(16000, dtype=np.int16)
+    assert pipeline.transcribe_audio(silence, 16000) == ""
+    assert len(engine_stub["asr_input"]) == 0  # type: ignore[arg-type]
+
+
 def test_correct_text_is_identity_noop(engine_stub: dict) -> None:  # noqa: ANN001
     """LLM 纠错已移除：恒等返回原文，既不加载模型也不调用 correction.correct。"""
     pipeline.initialize("models")

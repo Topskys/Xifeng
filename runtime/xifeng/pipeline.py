@@ -432,6 +432,7 @@ class _Engine:
         self.use_itn = asr.DEFAULT_USE_ITN
         self.trim_silence = True
         self.vad_enabled = True  # v2：VAD 门开关（静音硬门始终生效）
+        self.streaming_enabled = False  # 流式开关；hardcut = streaming and not vad_enabled
         # v2：可手改 config.json 的切段/VAD 参数（无界面）
         self.stream_check_ms = 200
         self.stream_min_segment_ms = 2000
@@ -477,6 +478,7 @@ class _Engine:
         self.model_dir = new_dir
         self.trim_silence = bool(s.trim_silence)
         self.vad_enabled = bool(getattr(s, "vad_enabled", True))
+        self.streaming_enabled = bool(getattr(s, "streaming_enabled", False))
         self.stream_check_ms = int(getattr(s, "stream_check_ms", 200))
         self.stream_min_segment_ms = int(getattr(s, "stream_min_segment_ms", 2000))
         self.stream_max_segment_ms = max(
@@ -568,6 +570,17 @@ class _Engine:
 
     # ------------------------------------------------------------ 推理
 
+    @property
+    def hardcut_bypass_vad(self) -> bool:
+        """编码硬切模式：流式且 VAD 关 → 全绕过 VAD 侧 trim / has_speech 门。
+
+        用户显式确认的取舍：硬切路径只保留「空 PCM 不送 ASR」这一条基本护栏，
+        不再调用 vadlib.trim / has_speech。注意这**偏离 v2 裁决 C4**（原本要求
+        静音硬门常驻防幻觉）；静音/底噪段会直接进 SenseVoice，可能注入「没。」
+        「嗯」这类幻觉文本。仅在 streaming_enabled=true 且 vad_enabled=false 时生效。
+        """
+        return self.streaming_enabled and not self.vad_enabled
+
     def transcribe_audio(self, pcm: object, sample_rate: int) -> str:
         if not self.ready:
             raise RuntimeError("engine not initialized")
@@ -588,17 +601,25 @@ class _Engine:
                     merge_gap_ms=self.vad_merge_gap_ms,
                 )
                 trim_cfg = vadlib.TrimConfig(lead_ms=self.trim_lead_ms, tail_ms=self.trim_tail_ms)
-                prepared, _ = prepare_pcm(
-                    arr,
-                    use_vad=self.vad_enabled and self._vad is not None and sample_rate == 16000,
-                    vad=self._vad,
-                    vad_cfg=vad_cfg,
-                    trim_silence=self.trim_silence,
-                    trim_cfg=trim_cfg,
-                    sample_rate=sample_rate,
-                )
-                # 静音硬门常驻（v2 C4）：VAD 可关，但全静音绝不送 ASR，防幻觉。
-                if prepared.size == 0 or not vadlib.has_speech(prepared, trim_cfg, sample_rate=sample_rate):
+                if self.hardcut_bypass_vad:
+                    # 用户显式选择的编码硬切：全绕过 VAD 侧 trim / has_speech。
+                    # 只保留「空 PCM 不送 ASR」这一条基本护栏（不是 VAD 门）。
+                    prepared = arr
+                else:
+                    prepared, _ = prepare_pcm(
+                        arr,
+                        use_vad=self.vad_enabled and self._vad is not None and sample_rate == 16000,
+                        vad=self._vad,
+                        vad_cfg=vad_cfg,
+                        trim_silence=self.trim_silence,
+                        trim_cfg=trim_cfg,
+                        sample_rate=sample_rate,
+                    )
+                # 硬切模式已绕过门；其余模式静音硬门常驻（v2 C4），全静音不送 ASR。
+                if prepared.size == 0 or (
+                    not self.hardcut_bypass_vad
+                    and not vadlib.has_speech(prepared, trim_cfg, sample_rate=sample_rate)
+                ):
                     text = ""
                 else:
                     # ndarray 直传：np.frombuffer 内部是视图，没有 .tobytes() 整段复制。

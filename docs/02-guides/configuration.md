@@ -232,6 +232,31 @@ P95 虚高，但"静音段跳过 ASR vs 跑 ASR"是结构性差异，不受换�
 > 长录音是 5 句拼接样本（非自然连续说话），用于量化档位差异；延迟每档只有 1 个样本，
 > 不用于统计显著性判断。默认 `nonstream_segment_ms=5000` 与实测甜点一致。
 
+## 术语纠错表（确定性替换，无模型改写）
+
+在 `config.json` 里手写 `hooks` 块即可生效（**无界面设置**）：
+
+```json
+"hooks": {
+  "terminology": { "溪风": "Xifeng", "班案": "方案" },
+  "replacement": { "语音输入法": "IME" },
+  "post_asr": ["terminology", "replacement", "postprocess", "empty_drop"]
+}
+```
+
+- `terminology`：专业术语表，**长词优先、纯字符串替换、确定性**，不做模型自由改写。
+- `replacement`：同样的确定性替换表，用于通用词；两张表按 `post_asr` 顺序执行。
+- `postprocess` 与 `empty_drop` 是**不可禁用**的终 Hook：即便 `post_asr` 里没写，
+  也会按固定顺序补到末尾，保证"注入必经后处理、空结果不注入"。
+- 不写 `post_asr` 时用默认链（即上面示例的顺序）。**非法 Hook 名会被过滤掉**、
+  非字典的表会被丢弃——坏配置不会让后处理抛错或阻断注入。
+
+生效路径：`config.json` → `get_settings_json()` → Rust 壳 `postprocess_text()`
+→ `hooks.process_text()`。实测已端到端覆盖（`test_terminology_table_reaches_postprocess_from_config`）。
+
+> LLM 纠错/改写已于 0.4.0 移除；旧字段 `model_correct` / `correction_prompt` /
+> `correction_history_limit` 仅兼容保留，**不再生效**。术语/替换是唯一允许的"纠错"。
+
 ## 模型准备
 
 统一根：`%LOCALAPPDATA%\Xifeng\models\{asr,vad}`。不要把模型提交进仓库。

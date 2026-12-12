@@ -368,6 +368,33 @@ def _json(obj: object) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True)
 
 
+def _hooks_from_config() -> dict[str, object]:
+    """从 config.json 读 hooks 块，逐项校验后透传给 POST/PRE_ASR Hook 链。
+
+    `Settings` dataclass 不存 hooks（避免把用户手写的字典塞进扁平设置页），
+    所以这里单独从原始配置合并。非法值一律丢弃：一个坏表/坏 Hook 名
+    不能让 postprocess 抛错、阻断注入（AGENTS.md：坏配置不该让程序起不来）。
+    """
+    raw, _ = config.load_raw()
+    block = raw.get("hooks")
+    if not isinstance(block, dict):
+        return {}
+    out: dict[str, object] = {}
+    for key in ("terminology", "replacement"):
+        table = block.get(key)
+        if isinstance(table, dict):
+            out[key] = {
+                str(k): str(v) for k, v in table.items() if str(k) != ""
+            }
+    for stage in ("pre_asr", "post_asr"):
+        names = block.get(stage)
+        if isinstance(names, list):
+            valid = [str(n) for n in names if str(n) in hooks.BUILTIN.get(stage, {})]
+            if valid:
+                out[stage] = valid
+    return out
+
+
 def _asr_model_dir(root: Path) -> str:
     """兼容两种布局：model.int8.onnx 直接在 root 下，或在 root/sensevoice 下。"""
     for cand in (root, root / "sensevoice", root / "asr" / "sensevoice-small-int8"):
@@ -667,6 +694,11 @@ class _Engine:
         # 兼容保留 model_correct / correction_prompt / correction_history_limit：
         # LLM 纠错已移除（0.4.0），这些键仍原样返回给旧前端，但不再生效。
         data["correction_removed"] = True
+        # hooks 是用户手写块，不在 Settings dataclass 里；单独合并进 settings_json，
+        # Rust 壳把它传给 postprocess_text() 才会让术语表真正生效。
+        hooks_block = _hooks_from_config()
+        if hooks_block:
+            data["hooks"] = hooks_block
         return _json(data)
 
     def update_config(self, config_json: str | dict) -> str:
@@ -870,6 +902,9 @@ def postprocess_text(raw: str, settings_json: str = "") -> str:
             raise ValueError("postprocess_text.settings_json 顶层必须是对象")
     else:
         cfg = asdict(_pipeline._settings())  # noqa: SLF001 - 同包内读取唯一真源
+        hooks_block = _hooks_from_config()
+        if hooks_block:
+            cfg["hooks"] = hooks_block
     return hooks.process_text(raw, cfg)
 
 

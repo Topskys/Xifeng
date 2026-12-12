@@ -221,6 +221,55 @@ def test_nonstream_segment_ms_reaches_settings_json(
     assert cfg["nonstream_segment_ms"] == 8000
 
 
+def test_terminology_table_reaches_postprocess_from_config(
+    engine_stub: dict, tmp_path: Path  # noqa: ANN001
+) -> None:
+    """config.json 的 hooks.terminology 必须真的改到注入文本（端到端）。"""
+    (tmp_path / "data" / "config.json").write_text(
+        json.dumps({
+            "language": "en", "threads": 2, "use_itn": False,
+            "hooks": {
+                "terminology": {"\u6eaa\u98ce": "Xifeng", "\u73ed\u6848": "\u65b9\u6848"},
+                "replacement": {"\u8bed\u97f3\u8f93\u5165\u6cd5": "IME"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    pipeline.initialize("models")
+    cfg = json.loads(pipeline.get_settings_json())
+    assert cfg["hooks"]["terminology"]["\u6eaa\u98ce"] == "Xifeng"
+
+    src = "\u628a\u73ed\u6848\u53d1\u7ed9 \u6eaa\u98ce"
+    # 壳侧传入的 settings_json 路径（真实运行时路径）
+    out = pipeline.postprocess_text(src, pipeline.get_settings_json())
+    assert "Xifeng" in out and "\u65b9\u6848" in out
+    assert "\u6eaa\u98ce" not in out and "\u73ed\u6848" not in out
+    # 空参路径（CLI / 其他调用方）也应读到同一张表
+    out2 = pipeline.postprocess_text(src)
+    assert out2 == out
+
+
+def test_bad_hooks_config_does_not_break_postprocess(
+    engine_stub: dict, tmp_path: Path  # noqa: ANN001
+) -> None:
+    """非法 Hook 名/非字典表被丢弃，不抛错、不阻断注入。"""
+    (tmp_path / "data" / "config.json").write_text(
+        json.dumps({
+            "language": "en", "threads": 2, "use_itn": False,
+            "hooks": {
+                "terminology": "not-a-table",
+                "post_asr": ["not_exist_hook", "terminology"],
+            },
+        }),
+        encoding="utf-8",
+    )
+    pipeline.initialize("models")
+    cfg = json.loads(pipeline.get_settings_json())
+    assert "terminology" not in cfg.get("hooks", {})  # 非字典表丢弃
+    assert cfg.get("hooks", {}).get("post_asr") == ["terminology"]  # 非法名过滤
+    assert pipeline.postprocess_text("\u4f60\u597d") == "\u4f60\u597d"
+
+
 def test_correct_text_is_identity_noop(engine_stub: dict) -> None:  # noqa: ANN001
     """LLM 纠错已移除：恒等返回原文，既不加载模型也不调用 correction.correct。"""
     pipeline.initialize("models")

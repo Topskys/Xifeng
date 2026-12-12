@@ -51,6 +51,25 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 > 新增 `vad_enabled` / `streaming_enabled` / `hooks.pre_asr` / `hooks.post_asr` 配置项，
 > 详见 `../00-process/single-process-redesign.md` §5。纠错仅限确定性规则，不放开模型自由改写。
 
+## 切段 / VAD 调参（仅手改 config.json，无界面）
+
+`streaming_enabled=false`（默认）时这些值不生效——整句 trim 后一次 ASR，CER 最低
+（G47 基线 17.4%）。开启流式后可手改以下键；**改动在下次会话生效**：
+
+| 键 | 默认 | 范围 | 说明 |
+|---|---|---|---|
+| `stream_check_ms` | 200 | 50–1000 | 决策检查节奏。G47 实测 200ms 最优；50ms 只提前约 50ms 却占满解码线程 |
+| `stream_min_segment_ms` | 2000 | 200–10000 | 流式最短切段。800ms/1s 只保证"能出字"，CER 约 45–47%；2s 是可用下限 |
+| `stream_max_segment_ms` | 5000 | 200–20000 | 未闭合连续语音的强制切上限；超过 5s ASR 延迟明显上升 |
+| `vad_close_ms` | 128 | 30–1000 | 流式 VAD 静音闭合毫秒（≈4 帧）。句级 512ms 太钝，说话中不闭合 |
+| `vad_merge_gap_ms` | 100 | 0–2000 | 相邻语音段合并间隔 |
+| `trim_lead_ms` | 200 | 0–2000 | 首尾裁剪时句首保留（防切起音） |
+| `trim_tail_ms` | 300 | 0–2000 | 句尾保留（防切韵母） |
+
+`vad_enabled=false` 只关"按语音边界切段"，**不关 `has_speech` 静音硬门**（防全静音幻觉）。
+实测权衡：2s/5s 约 35% CER、首段 3.5–4.5s；1s/1.2s 约 47% CER、首段约 2.2s。
+SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
+
 ## 模型准备
 
 统一根：`%LOCALAPPDATA%\Xifeng\models\{asr,vad}`。不要把模型提交进仓库。
@@ -58,7 +77,7 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 ### ASR（必需）
 
 文件：`models\asr\sensevoice-small-int8\model.int8.onnx` 与 `tokens.txt`。
-在 `core/` 中执行（PowerShell）：
+在 `runtime/` 中执行（PowerShell）：
 
 ```powershell
 uv run python fetch_model.py --dir "$env:LOCALAPPDATA\Xifeng\models\asr\sensevoice-small-int8"

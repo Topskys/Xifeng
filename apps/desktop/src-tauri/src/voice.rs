@@ -26,11 +26,27 @@ const DRAIN_MS: u64 = 120;
 const SAMPLE_RATE: u32 = 16000;
 const FEED_INTERVAL_MS: u64 = 100;
 const STREAM_EVAL_MS: u64 = 200;
-/// 流式评估节奏是 200ms，但**切段不能真的每 200ms**：SenseVoice 是 offline 模型，
-/// 且 vad.py 的 `min_speech_ms=250` 会把更短的段整段丢弃，导致 streaming 恒为空。
-/// 最短窗口取 800ms（覆盖一个短句），最长 1200ms（G47 的原有上限）。
-const STREAM_MIN_SEGMENT_MS: u64 = 800;
-const STREAM_MAX_SEGMENT_MS: u64 = 1200;
+/// 检查节奏默认 200ms（G47 实测最优），但**切段不能真的每 200ms**：SenseVoice 是
+/// offline 模型，200ms/800ms/1s 的片段 CER 会翻倍以上。默认最短 2s / 最长 5s；
+/// 具体值由 config.json 的 stream_* 覆盖（用户手改，无界面）。
+const STREAM_MIN_SEGMENT_MS: u64 = 2000;
+const STREAM_MAX_SEGMENT_MS: u64 = 5000;
+
+/// 从 config.json 透传的设置里读切段参数；缺字段/非法值回落到常量。
+fn stream_cfg_from_settings(settings_json: &str) -> (u64, u64, u64) {
+    let fallback = (STREAM_EVAL_MS, STREAM_MIN_SEGMENT_MS, STREAM_MAX_SEGMENT_MS);
+    let v: serde_json::Value = match serde_json::from_str::<serde_json::Value>(settings_json) {
+        Ok(v) if v.is_object() => v,
+        _ => return fallback,
+    };
+    let get = |key: &str, default: u64| -> u64 {
+        v.get(key).and_then(|x| x.as_u64()).unwrap_or(default)
+    };
+    let check = get("stream_check_ms", fallback.0).clamp(50, 1000);
+    let min = get("stream_min_segment_ms", fallback.1).clamp(200, 10000);
+    let max = get("stream_max_segment_ms", fallback.2).clamp(min, 20000);
+    (check, min, max)
+}
 
 // ---------------------------------------------------------------- 无锁环形缓冲
 
@@ -459,9 +475,10 @@ fn spawn_feeder(
         let mut resampled: Vec<i16> = Vec::new();
         let mut pending: Vec<i16> = Vec::new();
         let interval = Duration::from_millis(FEED_INTERVAL_MS);
-        let eval_every = Duration::from_millis(STREAM_EVAL_MS);
-        let min_segment = SAMPLE_RATE as usize * STREAM_MIN_SEGMENT_MS as usize / 1000;
-        let max_segment = SAMPLE_RATE as usize * STREAM_MAX_SEGMENT_MS as usize / 1000;
+        let (check_ms, min_ms, max_ms) = stream_cfg_from_settings(&settings_json);
+        let eval_every = Duration::from_millis(check_ms);
+        let min_segment = SAMPLE_RATE as usize * min_ms as usize / 1000;
+        let max_segment = SAMPLE_RATE as usize * max_ms as usize / 1000;
         let mut last_eval = Instant::now();
 
         loop {
@@ -878,7 +895,7 @@ mod tests {
     fn stream_constants_keep_committed_values() {
         assert_eq!(FEED_INTERVAL_MS, 100);
         assert_eq!(STREAM_EVAL_MS, 200);
-        assert_eq!(STREAM_MIN_SEGMENT_MS, 800);
-        assert_eq!(STREAM_MAX_SEGMENT_MS, 1200);
+        assert_eq!(STREAM_MIN_SEGMENT_MS, 2000);
+        assert_eq!(STREAM_MAX_SEGMENT_MS, 5000);
     }
 }

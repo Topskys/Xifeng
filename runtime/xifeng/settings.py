@@ -67,6 +67,14 @@ class Settings:
     correction_prompt: str = ""           # 自定义术语/风格提示；不能关闭安全守卫
     store_text: bool = True               # 是否把识别文本存入本地历史库
     streaming_enabled: bool = False       # 流式输出：句内分段实时注入，默认关（句级输出基线）
+    # v2：切段/VAD 调参（仅写 config.json，不做界面设置）
+    stream_check_ms: int = 200            # 决策检查节奏；G47 实测 200ms 最优（50ms 占满解码线程）
+    stream_min_segment_ms: int = 2000     # 流式最短切段；800ms/1s 只在准确率悬崖边
+    stream_max_segment_ms: int = 5000     # 未闭合连续语音的强制切上限
+    vad_close_ms: int = 128               # 流式 VAD 静音闭合（句级 512ms 太钝）
+    vad_merge_gap_ms: int = 100           # 相邻语音段合并间隔
+    trim_lead_ms: int = 200               # 首尾裁剪时句首保留
+    trim_tail_ms: int = 300               # 首尾裁剪时句尾保留（韵母）
 
     def as_dict(self) -> dict[str, str]:
         return {k: _encode(v) for k, v in asdict(self).items()}
@@ -185,6 +193,17 @@ def from_raw(raw: dict) -> Settings:
         store_text=_as_bool(get("store_text"), DEFAULTS.store_text),
         streaming_enabled=_as_bool(get("streaming_enabled"), DEFAULTS.streaming_enabled),
         vad_enabled=_as_bool(get("vad_enabled"), DEFAULTS.vad_enabled),
+        stream_check_ms=_as_int(get("stream_check_ms"), DEFAULTS.stream_check_ms, 50, 1000),
+        stream_min_segment_ms=_as_int(
+            get("stream_min_segment_ms"), DEFAULTS.stream_min_segment_ms, 200, 10000
+        ),
+        stream_max_segment_ms=_as_int(
+            get("stream_max_segment_ms"), DEFAULTS.stream_max_segment_ms, 200, 20000
+        ),
+        vad_close_ms=_as_int(get("vad_close_ms"), DEFAULTS.vad_close_ms, 30, 1000),
+        vad_merge_gap_ms=_as_int(get("vad_merge_gap_ms"), DEFAULTS.vad_merge_gap_ms, 0, 2000),
+        trim_lead_ms=_as_int(get("trim_lead_ms"), DEFAULTS.trim_lead_ms, 0, 2000),
+        trim_tail_ms=_as_int(get("trim_tail_ms"), DEFAULTS.trim_tail_ms, 0, 2000),
     )
 
 
@@ -249,4 +268,11 @@ def update(settings: Settings, **changes: object) -> Settings:
         store_text=bool(s.store_text),
         streaming_enabled=bool(s.streaming_enabled),
         vad_enabled=bool(s.vad_enabled),
+        stream_check_ms=max(50, min(1000, int(s.stream_check_ms))),
+        stream_min_segment_ms=max(200, min(10000, int(s.stream_min_segment_ms))),
+        stream_max_segment_ms=max(200, min(20000, int(s.stream_max_segment_ms))),
+        vad_close_ms=max(30, min(1000, int(s.vad_close_ms))),
+        vad_merge_gap_ms=max(0, min(2000, int(s.vad_merge_gap_ms))),
+        trim_lead_ms=max(0, min(2000, int(s.trim_lead_ms))),
+        trim_tail_ms=max(0, min(2000, int(s.trim_tail_ms))),
     )

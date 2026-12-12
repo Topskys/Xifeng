@@ -432,6 +432,14 @@ class _Engine:
         self.use_itn = asr.DEFAULT_USE_ITN
         self.trim_silence = True
         self.vad_enabled = True  # v2：VAD 门开关（静音硬门始终生效）
+        # v2：可手改 config.json 的切段/VAD 参数（无界面）
+        self.stream_check_ms = 200
+        self.stream_min_segment_ms = 2000
+        self.stream_max_segment_ms = 5000
+        self.vad_close_ms = 128
+        self.vad_merge_gap_ms = 100
+        self.trim_lead_ms = 200
+        self.trim_tail_ms = 300
         self.model_correct = False   # 已忽略：兼容旧 config 的字段，不再触发任何模型加载
         self.store_text = True
         self.correction_history_limit = 10   # 已忽略：仅兼容保留
@@ -469,6 +477,15 @@ class _Engine:
         self.model_dir = new_dir
         self.trim_silence = bool(s.trim_silence)
         self.vad_enabled = bool(getattr(s, "vad_enabled", True))
+        self.stream_check_ms = int(getattr(s, "stream_check_ms", 200))
+        self.stream_min_segment_ms = int(getattr(s, "stream_min_segment_ms", 2000))
+        self.stream_max_segment_ms = max(
+            self.stream_min_segment_ms, int(getattr(s, "stream_max_segment_ms", 5000))
+        )
+        self.vad_close_ms = int(getattr(s, "vad_close_ms", 128))
+        self.vad_merge_gap_ms = int(getattr(s, "vad_merge_gap_ms", 100))
+        self.trim_lead_ms = int(getattr(s, "trim_lead_ms", 200))
+        self.trim_tail_ms = int(getattr(s, "trim_tail_ms", 300))
         # 以下三项兼容保留：LLM 纠错已移除（0.4.0），config 键值不再生效
         self.model_correct = bool(s.model_correct)
         self.store_text = bool(s.store_text)
@@ -562,16 +579,26 @@ class _Engine:
             with self._lock:
                 # VAD 常驻，按设计文档 §3.1 ⑥ 切分；prepare_pcm 保证只做一次
                 # ASR 推理，与旧基准逐字节同源（tests/test_vad.py 覆盖）。
+                # config.json 可调：静音闭合毫秒 → end_frames；合并间隔；裁剪保留。
+                base_vad_cfg = vadlib.VadConfig()
+                end_frames = max(1, round(self.vad_close_ms / base_vad_cfg.frame_ms))
+                vad_cfg = vadlib.VadConfig(
+                    sample_rate=sample_rate,
+                    end_frames=end_frames,
+                    merge_gap_ms=self.vad_merge_gap_ms,
+                )
+                trim_cfg = vadlib.TrimConfig(lead_ms=self.trim_lead_ms, tail_ms=self.trim_tail_ms)
                 prepared, _ = prepare_pcm(
                     arr,
                     use_vad=self.vad_enabled and self._vad is not None and sample_rate == 16000,
                     vad=self._vad,
-                    vad_cfg=vadlib.VadConfig(sample_rate=sample_rate),
+                    vad_cfg=vad_cfg,
                     trim_silence=self.trim_silence,
+                    trim_cfg=trim_cfg,
                     sample_rate=sample_rate,
                 )
                 # 静音硬门常驻（v2 C4）：VAD 可关，但全静音绝不送 ASR，防幻觉。
-                if prepared.size == 0 or not vadlib.has_speech(prepared, sample_rate=sample_rate):
+                if prepared.size == 0 or not vadlib.has_speech(prepared, trim_cfg, sample_rate=sample_rate):
                     text = ""
                 else:
                     # ndarray 直传：np.frombuffer 内部是视图，没有 .tobytes() 整段复制。

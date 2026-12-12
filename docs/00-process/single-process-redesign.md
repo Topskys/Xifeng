@@ -206,14 +206,22 @@ def run_hooks(stage: str, ctx: Context) -> Context: ...
 {
   "vad_enabled": true,
   "streaming_enabled": false,
-  "feed_interval_ms": 100,
-  "stream_chunk_ms": 200,
+  "stream_check_ms": 200,
+  "stream_min_segment_ms": 2000,
+  "stream_max_segment_ms": 5000,
+  "vad_close_ms": 128,
+  "vad_merge_gap_ms": 100,
+  "trim_lead_ms": 200,
+  "trim_tail_ms": 300,
   "hooks": {
     "pre_asr": ["vad_gate"],
     "post_asr": ["terminology", "replacement", "postprocess", "empty_drop"]
   }
 }
 ```
+
+> 切段/VAD 参数只手改 `config.json`，**无界面设置**。默认值按 G47 权衡：
+> 200ms 只是检查节奏，真正切段 2–5s；200ms/800ms/1s 会让 CER 翻倍（见 §13）。
 
 Hook 列表保存时校验名称合法；会话边界生效（`vad_enabled` / `streaming_enabled` 下一段立即生效）。
 

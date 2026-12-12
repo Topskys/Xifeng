@@ -349,24 +349,20 @@ fn resolve_model_dir(resource: &std::path::Path) -> String {
     resource.join("models").to_string_lossy().to_string()
 }
 
-/// WebView2 用户数据目录：`%LOCALAPPDATA%\Xifeng\EBWebView`。
+/// WebView2 用户数据目录：**exe 同级**（便携：数据跟程序走）。
 ///
-/// 注意 WebView2 的语义是「传入的是**父目录**，真正 profile 落在其下的 `EBWebView` 子目录」
-/// ——实测传 `…\Xifeng\EBWebView\data` 会得到 `…\data\EBWebView`（多套一层）。
-/// 所以这里传 `%LOCALAPPDATA%\Xifeng`，最终 profile 才是干净的 `…\Xifeng\EBWebView`。
+/// WebView2 的语义是「传入的是父目录，真正的 profile 落在其下的 `EBWebView` 子目录」，
+/// 所以这里传 exe 所在目录，最终 profile 就是 `<安装目录>\EBWebView`；若传更深一层
+/// 会再套一层（`…\EBWebView\data\EBWebView`），但不影响功能。
 ///
-/// 安装目录若在 Low 完整性标签下（G24），写入受限，不能把 UDF 放 exe 同级；
-/// 统一放用户数据区，且主窗口与浮窗共用同一路径（Tauri 按 data_directory 分 WebContext，
-/// 相同路径才会复用同一个 WebView2 环境，不会在安装目录再造一层 `EBWebView`）。
+/// 注意：安装目录必须可写（WebView2 要写缓存）。装到只读目录 / Low 完整性标签下时
+/// 可能写失败——那种情况需回退到 `%LOCALAPPDATA%`。
+/// 主窗口与浮窗传同一路径，Tauri 才会复用同一个 WebView2 环境（同一 WebContext）。
 fn resolve_webview_data_dir() -> std::path::PathBuf {
-    let dir = if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        std::path::PathBuf::from(local).join("Xifeng")
-    } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-    };
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

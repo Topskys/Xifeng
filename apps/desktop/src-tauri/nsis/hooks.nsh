@@ -24,17 +24,24 @@
 ; 根目录不再需要 Lib/ 与 DLLs/：PYTHONHOME 指向 python\，pyo3 已关闭 auto-initialize。
 !macro NSIS_HOOK_POSTINSTALL
   SetOutPath "$INSTDIR"
-  ; python311.dll 用硬链接（零字节重复），PE 加载期由 exe 同级解析。
+  ; 根目录这些名字必须存在：python311.dll 及其依赖 vcruntime140*.dll 都是 PE **加载期**
+  ; 解析的，那时 PATH / SetDllDirectoryW / add_dll_directory 都还没生效，只能靠 exe 目录命中。
+  ; 但全部用硬链接指向 python\ 下的原件——同一份字节的第二个名字，不产生重复副本。
+  ; 建硬链接失败（文件系统不支持/跨卷）才退回复制。
+  Delete "$INSTDIR\python3.dll"   ; 旧版遗留：稳定 ABI 转发器无人 import，清掉
   Delete "$INSTDIR\python311.dll"
+  Delete "$INSTDIR\vcruntime140.dll"
+  Delete "$INSTDIR\vcruntime140_1.dll"
   System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\python311.dll", w "$INSTDIR\python\python311.dll", p 0) .r0'
   ${If} $0 == 0
     CopyFiles /SILENT "$INSTDIR\python\python311.dll" "$INSTDIR\python311.dll"
   ${EndIf}
-  ; VCRUNTIME140*.dll 必须落在 exe 同级：python311.dll 在**加载期**就依赖它，
-  ; 此时任何运行时 PATH / SetDllDirectoryW 都还没生效（那是 main 之后的事），
-  ; 只能靠「exe 目录 → System32 → 启动时 PATH」这条顺序命中。干净机器没有
-  ; VC++ 运行库时 System32 缺失，复制到根目录才是自包含的保证（G33）。
-  CopyFiles /SILENT "$INSTDIR\python\vcruntime140.dll" "$INSTDIR\vcruntime140.dll"
-  CopyFiles /SILENT "$INSTDIR\python\vcruntime140_1.dll" "$INSTDIR\vcruntime140_1.dll"
-  ; python3.dll（稳定 ABI 转发器）无人 import，留在 python\ 即可，不再复制到根目录。
+  System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\vcruntime140.dll", w "$INSTDIR\python\vcruntime140.dll", p 0) .r1'
+  ${If} $1 == 0
+    CopyFiles /SILENT "$INSTDIR\python\vcruntime140.dll" "$INSTDIR\vcruntime140.dll"
+  ${EndIf}
+  System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\vcruntime140_1.dll", w "$INSTDIR\python\vcruntime140_1.dll", p 0) .r2'
+  ${If} $2 == 0
+    CopyFiles /SILENT "$INSTDIR\python\vcruntime140_1.dll" "$INSTDIR\vcruntime140_1.dll"
+  ${EndIf}
 !macroend

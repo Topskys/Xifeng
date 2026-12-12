@@ -207,6 +207,20 @@ def test_vad_segment_params_configurable(
     assert all(cfg.min_speech_ms == 77 for cfg in seen)
 
 
+def test_nonstream_segment_ms_reaches_settings_json(
+    engine_stub: dict, tmp_path: Path  # noqa: ANN001
+) -> None:
+    """Rust feeder 从 settings_json 读该键：必须出现在 get_settings_json 里。"""
+    (tmp_path / "data" / "config.json").write_text(
+        json.dumps({"language": "en", "threads": 2, "use_itn": False,
+                    "nonstream_segment_ms": 8000}),
+        encoding="utf-8",
+    )
+    pipeline.initialize("models")
+    cfg = json.loads(pipeline.get_settings_json())
+    assert cfg["nonstream_segment_ms"] == 8000
+
+
 def test_correct_text_is_identity_noop(engine_stub: dict) -> None:  # noqa: ANN001
     """LLM 纠错已移除：恒等返回原文，既不加载模型也不调用 correction.correct。"""
     pipeline.initialize("models")

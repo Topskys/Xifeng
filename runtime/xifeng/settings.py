@@ -71,6 +71,7 @@ class Settings:
     stream_check_ms: int = 200            # 决策检查节奏；G47 实测 200ms 最优（50ms 占满解码线程）
     stream_min_segment_ms: int = 2000     # 流式最短切段；800ms/1s 只在准确率悬崖边
     stream_max_segment_ms: int = 5000     # 未闭合连续语音的强制切上限
+    nonstream_segment_ms: int = 5000      # 非流式持续收音自动分段阈值；松手后统一注入
     vad_close_ms: int = 128               # 流式 VAD 静音闭合（句级 512ms 太钝）
     vad_merge_gap_ms: int = 100           # 相邻语音段合并间隔；短于此的停顿不切开
     vad_min_speech_ms: int = 0            # 有声段短于此才丢弃；0=保留全部有声段（默认）
@@ -202,6 +203,9 @@ def from_raw(raw: dict) -> Settings:
         stream_max_segment_ms=_as_int(
             get("stream_max_segment_ms"), DEFAULTS.stream_max_segment_ms, 200, 20000
         ),
+        nonstream_segment_ms=_as_int(
+            get("nonstream_segment_ms"), DEFAULTS.nonstream_segment_ms, 1000, 20000
+        ),
         vad_close_ms=_as_int(get("vad_close_ms"), DEFAULTS.vad_close_ms, 30, 1000),
         vad_merge_gap_ms=_as_int(get("vad_merge_gap_ms"), DEFAULTS.vad_merge_gap_ms, 0, 2000),
         vad_min_speech_ms=_as_int(get("vad_min_speech_ms"), DEFAULTS.vad_min_speech_ms, 0, 2000),
@@ -275,6 +279,7 @@ def update(settings: Settings, **changes: object) -> Settings:
         stream_check_ms=max(50, min(1000, int(s.stream_check_ms))),
         stream_min_segment_ms=max(200, min(10000, int(s.stream_min_segment_ms))),
         stream_max_segment_ms=max(200, min(20000, int(s.stream_max_segment_ms))),
+        nonstream_segment_ms=max(1000, min(20000, int(s.nonstream_segment_ms))),
         vad_close_ms=max(30, min(1000, int(s.vad_close_ms))),
         vad_merge_gap_ms=max(0, min(2000, int(s.vad_merge_gap_ms))),
         vad_min_speech_ms=max(0, min(2000, int(s.vad_min_speech_ms))),

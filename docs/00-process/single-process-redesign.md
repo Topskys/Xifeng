@@ -209,8 +209,11 @@ def run_hooks(stage: str, ctx: Context) -> Context: ...
   "stream_check_ms": 200,
   "stream_min_segment_ms": 2000,
   "stream_max_segment_ms": 5000,
+  "nonstream_segment_ms": 5000,
   "vad_close_ms": 128,
   "vad_merge_gap_ms": 100,
+  "vad_min_speech_ms": 0,
+  "gate_abs_floor": 100,
   "trim_lead_ms": 200,
   "trim_tail_ms": 300,
   "hooks": {

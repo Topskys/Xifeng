@@ -61,6 +61,7 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 | `stream_check_ms` | 200 | 50–1000 | 决策检查节奏。G47 实测 200ms 最优；50ms 只提前约 50ms 却占满解码线程 |
 | `stream_min_segment_ms` | 2000 | 200–10000 | 流式最短切段。800ms/1s 只保证"能出字"，CER 约 45–47%；2s 是可用下限 |
 | `stream_max_segment_ms` | 5000 | 200–20000 | 未闭合连续语音的强制切上限；超过 5s ASR 延迟明显上升 |
+| `nonstream_segment_ms` | 5000 | 1000–20000 | **非流式**持续收音的自动分段阈值：攒够就切一段识别并暂存文本，**松手后一次性注入**；实现"一直收音 + 长音频分段识别" |
 | `vad_close_ms` | 128 | 30–1000 | 流式 VAD 静音闭合毫秒（≈4 帧）。句级 512ms 太钝，说话中不闭合 |
 | `vad_merge_gap_ms` | 100 | 0–2000 | 相邻语音段合并间隔；短于此的停顿**不切开**（VAD 内部切分用） |
 | `vad_min_speech_ms` | 0 | 0–2000 | 有声段短于此才丢弃；**0 = 保留全部有声段（默认）**。改成 >0 才会丢短段 |
@@ -78,11 +79,16 @@ SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
 | 层 | 在哪 | 做什么 | ASR 次数 |
 |---|---|---|---|
 | VAD 内部切分 | `vad.py` `segment()` / `_finalize()`，`prepare_pcm` 调用 | 在**一段音频内部**检测长静音、切出有声段、合并短间隔（<`vad_merge_gap_ms`）、加 padding，然后 `rebuild()` **拼回一条 PCM** | 该段仍只 ASR 一次 |
-| 流式切段 | Rust `voice.rs` `spawn_feeder` | feeder 每 100ms drain 进 `pending`，按 `stream_check_ms` 检查节奏、`stream_min_segment_ms`/`stream_max_segment_ms` **时间阈值**决定何时切一段 | 每段各调一次 `transcribe_audio` |
+| 流式切段 | Rust `voice.rs` `spawn_feeder` | `streaming_enabled=true`：按 `stream_check_ms` 检查节奏、`stream_min_segment_ms`/`stream_max_segment_ms` **时间阈值**切段 | 每段各识别并注入一次 |
+| 非流式自动分段 | 同一个 `spawn_feeder` | `streaming_enabled=false`：**一直收音**，pending 攒够 `nonstream_segment_ms`（默认 5s）就切一段识别、暂存文本；识别期间音频回调继续写 ring（65s 容量），不中断收音 | 每段各识别一次，但**松手后把各段文本按顺序拼好，只注入一次** |
 
-也就是说：**VAD 不决定流式切点**。当前流式切割完全由 Rust 侧按 pending 长度（时间）驱动，
+也就是说：**VAD 不决定任何切段时点**。两种切段都由 Rust 侧按 pending 长度（时间）驱动，
 没有把 VAD 边界信号回传给壳；VAD 只在每段送进 ASR 前做"段内清洗"（去长静音再拼回）。
-`vad_close_ms` 只影响 VAD 段内静音判定（`end_frames`），不是流式切段时间。
+`vad_close_ms` 只影响 VAD 段内静音判定（`end_frames`），不是切段时间。
+
+非流式自动分段实现了 `latency-budget.md` 的 ">15s MUST 分段" 硬规则（默认 5s 更保守）：
+长录音不再整段一次 ASR，而是边收音边分段识别，松手再一次性注入，避免单次超长推理与幻觉。
+`Esc` 取消会丢弃所有暂存文本；焦点校验/注入只在松手时做一次。
 
 ### 场景建议值：关闭 VAD + 开启流式（编码硬切）
 

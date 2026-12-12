@@ -31,10 +31,18 @@ const STREAM_EVAL_MS: u64 = 200;
 /// 具体值由 config.json 的 stream_* 覆盖（用户手改，无界面）。
 const STREAM_MIN_SEGMENT_MS: u64 = 2000;
 const STREAM_MAX_SEGMENT_MS: u64 = 5000;
+/// 非流式持续收音：攒够这么长音频就切一段识别（松手后统一注入一次）。
+/// 默认 5s 对齐 5s 黄金用例；config.json 的 nonstream_segment_ms 可改。
+const NONSTREAM_SEGMENT_MS: u64 = 5000;
 
 /// 从 config.json 透传的设置里读切段参数；缺字段/非法值回落到常量。
-fn stream_cfg_from_settings(settings_json: &str) -> (u64, u64, u64) {
-    let fallback = (STREAM_EVAL_MS, STREAM_MIN_SEGMENT_MS, STREAM_MAX_SEGMENT_MS);
+fn feed_cfg_from_settings(settings_json: &str) -> (u64, u64, u64, u64) {
+    let fallback = (
+        STREAM_EVAL_MS,
+        STREAM_MIN_SEGMENT_MS,
+        STREAM_MAX_SEGMENT_MS,
+        NONSTREAM_SEGMENT_MS,
+    );
     let v: serde_json::Value = match serde_json::from_str::<serde_json::Value>(settings_json) {
         Ok(v) if v.is_object() => v,
         _ => return fallback,
@@ -45,7 +53,8 @@ fn stream_cfg_from_settings(settings_json: &str) -> (u64, u64, u64) {
     let check = get("stream_check_ms", fallback.0).clamp(50, 1000);
     let min = get("stream_min_segment_ms", fallback.1).clamp(200, 10000);
     let max = get("stream_max_segment_ms", fallback.2).clamp(min, 20000);
-    (check, min, max)
+    let nonstream = get("nonstream_segment_ms", fallback.3).clamp(1000, 20000);
+    (check, min, max, nonstream)
 }
 
 // ---------------------------------------------------------------- 无锁环形缓冲
@@ -373,47 +382,71 @@ impl Resampler {
 // ---------------------------------------------------------------- 喂送线程
 
 /// 一段音频 → 后处理 → 焦点校验 → 注入；返回是否真的注入了。
-#[allow(clippy::too_many_arguments)]
-fn evaluate_segment(
-    engine: &PythonEngine,
-    pcm: &[i16],
-    settings_json: &str,
-    inject_cfg: &InjectConfig,
-    hotkey_vks: &[u32],
-    focus: Option<&FocusSnapshot>,
-    stats: &Mutex<StreamStats>,
-) -> bool {
+/// 一段识别结果（只含文本与耗时，不含注入）。非流式分段会先攒成 Vec，松手后一次注入。
+struct SegmentText {
+    raw: String,
+    cleaned: String,
+    final_text: String,
+    ms_asr: u64,
+    ms_post: u64,
+    fixes: u64,
+}
+
+/// ASR + POST_ASR Hook，只产出文本，不注入。流式/非流式分段共用。
+fn recognize_segment(engine: &PythonEngine, pcm: &[i16], settings_json: &str) -> Option<SegmentText> {
     let t0 = Instant::now();
     let raw_text = match engine.transcribe(pcm.to_vec(), SAMPLE_RATE) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("[voice] transcribe 失败：{e}");
-            return false;
+            return None;
         }
     };
     let ms_asr = t0.elapsed().as_millis() as u64;
     if raw_text.is_empty() {
-        return false;
+        return None;
     }
 
     let t_post0 = Instant::now();
     // v2：后处理唯一实现在 Python POST_ASR Hook 链（术语/替换 → postprocess 终 Hook）。
     let cleaned = match engine.postprocess_text(&raw_text, settings_json) {
         Ok(text) if !text.is_empty() => text,
-        Ok(_) => return false,
+        Ok(_) => return None,
         Err(e) => {
             eprintln!("[voice] postprocess_text 失败：{e}");
-            return false;
+            return None;
         }
     };
     // LLM 纠错/改写已移除（0.4.0）：final_text 就是后处理结果。
     // fixes 恒为 0，字段保留仅为兼容历史记录 schema（session_record）。
-    let final_text = cleaned.clone();
-    let fixes = 0u64;
-    if final_text.is_empty() {
+    let ms_post = t_post0.elapsed().as_millis() as u64;
+    Some(SegmentText {
+        raw: raw_text,
+        cleaned: cleaned.clone(),
+        final_text: cleaned,
+        ms_asr,
+        ms_post,
+        fixes: 0,
+    })
+}
+
+/// 把若干段文本按顺序拼接，**一次**焦点校验 + 一次注入 + 一次记账。
+fn inject_segments(
+    segs: &[SegmentText],
+    inject_cfg: &InjectConfig,
+    hotkey_vks: &[u32],
+    focus: Option<&FocusSnapshot>,
+    stats: &Mutex<StreamStats>,
+) -> bool {
+    if segs.is_empty() {
         return false;
     }
-    let ms_post = t_post0.elapsed().as_millis() as u64;
+    let final_text: String = segs.iter().map(|s| s.final_text.as_str()).collect();
+    let raw_text: String = segs.iter().map(|s| s.raw.as_str()).collect();
+    let cleaned: String = segs.iter().map(|s| s.cleaned.as_str()).collect();
+    let ms_asr: u64 = segs.iter().map(|s| s.ms_asr).sum();
+    let ms_post: u64 = segs.iter().map(|s| s.ms_post).sum();
+    let fixes: u64 = segs.iter().map(|s| s.fixes).sum();
 
     // 快照缺失时禁用注入：不能在没有"按下时焦点"的情况下声称焦点校验通过。
     let Some(snap) = focus else {
@@ -432,10 +465,11 @@ fn evaluate_segment(
     let inject_ms = t_inj0.elapsed().as_millis() as u64;
     // 日志只记长度和 outcome，禁止记识别文本全文。
     eprintln!(
-        "[voice] 注入 outcome={} strategy={} len={} snap_hwnd=0x{:x} now_hwnd=0x{:x}",
+        "[voice] 注入 outcome={} strategy={} len={} segs={} snap_hwnd=0x{:x} now_hwnd=0x{:x}",
         res.outcome.as_str(),
         res.strategy,
         final_text.chars().count(),
+        segs.len(),
         snap.hwnd,
         snap_focus.as_ref().map(|s| s.hwnd).unwrap_or(0)
     );
@@ -475,11 +509,14 @@ fn spawn_feeder(
         let mut resampled: Vec<i16> = Vec::new();
         let mut pending: Vec<i16> = Vec::new();
         let interval = Duration::from_millis(FEED_INTERVAL_MS);
-        let (check_ms, min_ms, max_ms) = stream_cfg_from_settings(&settings_json);
+        let (check_ms, min_ms, max_ms, nonstream_ms) = feed_cfg_from_settings(&settings_json);
         let eval_every = Duration::from_millis(check_ms);
         let min_segment = SAMPLE_RATE as usize * min_ms as usize / 1000;
         let max_segment = SAMPLE_RATE as usize * max_ms as usize / 1000;
+        let nonstream_segment = SAMPLE_RATE as usize * nonstream_ms as usize / 1000;
         let mut last_eval = Instant::now();
+        // 非流式：攒够阈值的段先识别成文本暂存，松手后一次性注入（不边说边打字）。
+        let mut recognized: Vec<SegmentText> = Vec::new();
 
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -491,12 +528,25 @@ fn spawn_feeder(
 
             if raw.is_empty() {
                 if !collecting.load(Ordering::SeqCst) {
-                    // 尾段：drain 结束后统一收口，非流式在这里做唯一一次识别。
-                    if !pending.is_empty() && !cancel.load(Ordering::SeqCst) {
-                        evaluate_segment(
-                            &engine, &pending, &settings_json, &inject_cfg,
-                            &hotkey_vks, focus.as_ref(), &stats,
-                        );
+                    // ring 已空 + 松手 = 最终收口，整个会话只在这里注入一次。
+                    if !cancel.load(Ordering::SeqCst) {
+                        if !pending.is_empty() {
+                            if let Some(seg) = recognize_segment(&engine, &pending, &settings_json) {
+                                if streaming {
+                                    inject_segments(
+                                        &[seg], &inject_cfg, &hotkey_vks, focus.as_ref(), &stats,
+                                    );
+                                } else {
+                                    recognized.push(seg);
+                                }
+                            }
+                            pending.clear();
+                        }
+                        if !streaming {
+                            inject_segments(
+                                &recognized, &inject_cfg, &hotkey_vks, focus.as_ref(), &stats,
+                            );
+                        }
                     }
                     break;
                 }
@@ -542,13 +592,29 @@ fn spawn_feeder(
                     || pending.len() >= max_segment);
             if (due || final_flush) && !pending.is_empty() {
                 if !cancel.load(Ordering::SeqCst) {
-                    evaluate_segment(
-                        &engine, &pending, &settings_json, &inject_cfg,
-                        &hotkey_vks, focus.as_ref(), &stats,
-                    );
+                    if let Some(seg) = recognize_segment(&engine, &pending, &settings_json) {
+                        if streaming {
+                            inject_segments(
+                                &[seg], &inject_cfg, &hotkey_vks, focus.as_ref(), &stats,
+                            );
+                        } else {
+                            // 非流式：只暂存文本，松手后与余段一起一次注入。
+                            recognized.push(seg);
+                        }
+                    }
                 }
                 pending.clear();
                 last_eval = Instant::now();
+            } else if !streaming
+                && !cancel.load(Ordering::SeqCst)
+                && pending.len() >= nonstream_segment
+            {
+                // 非流式持续收音：攒够 nonstream_segment_ms 就切一段识别并暂存，
+                // 识别期间音频回调继续写 ring（65s 容量），不中断收音。
+                if let Some(seg) = recognize_segment(&engine, &pending, &settings_json) {
+                    recognized.push(seg);
+                }
+                pending.clear();
             }
 
             let spent = window.elapsed();
@@ -897,5 +963,16 @@ mod tests {
         assert_eq!(STREAM_EVAL_MS, 200);
         assert_eq!(STREAM_MIN_SEGMENT_MS, 2000);
         assert_eq!(STREAM_MAX_SEGMENT_MS, 5000);
+        assert_eq!(NONSTREAM_SEGMENT_MS, 5000);
+    }
+
+    #[test]
+    fn feed_cfg_reads_nonstream_override() {
+        let cfg = feed_cfg_from_settings(r#"{"nonstream_segment_ms": 8000}"#);
+        assert_eq!(cfg.3, 8000);
+        // 缺省回落常量
+        assert_eq!(feed_cfg_from_settings("{}").3, NONSTREAM_SEGMENT_MS);
+        // 非法值（负数/小数字符串）也回落
+        assert_eq!(feed_cfg_from_settings(r#"{"nonstream_segment_ms": -1}"#).3, NONSTREAM_SEGMENT_MS);
     }
 }

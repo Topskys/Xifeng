@@ -408,7 +408,7 @@ D:\Program Files (x86)\Xifeng\          # NSIS 实际落点
 | C2 | 组合键 = 即时中断 / 作废不注入（G40、`hotkey.md`、`pipeline.md`） | **改为「结束收音并提交处理」**；`Esc` 仍是唯一取消 | 改 `hotkey.rs` / `voice.rs` / `pipeline.md` / G40 / `05-gotchas.md` / 前端文案 |
 | C3 | LLM 纠错/改写已移除（G32，模型自由改写必须拒绝） | **POST_ASR 的「纠错」仅限术语表 + 确定性替换 Hook**；不放开模型自由改写；如需 LLM 另评审 | 写入 `hooks.py` 与 `configuration.md`；`model_correct` 等旧字段继续仅兼容 |
 | C4 | 流程固定整句 VAD + `has_speech` 静音硬门 | **VAD 可关；关闭时仍保留极轻静音硬门**（防全静音喂 ASR 幻觉） | `vad_enabled` 只控制 VAD 门，不控制 `has_speech` 静音硬门 |
-| C4（偏离） | — | **编码硬切模式**（`streaming_enabled=true` 且 `vad_enabled=false`）经用户显式确认，**全绕过 `trim`/`has_speech`**，静音段可能注入幻觉文本 | 见 `configuration.md`「场景建议值：关闭 VAD + 开启流式」；恢复方式：关流式或开 VAD |
+| C4（实测后恢复） | — | 曾试"编码硬切全绕过两门"，实测无延迟收益且静音段 10/10 注入幻觉，**已回退**；改为调 `gate_abs_floor` 200→100 修轻声过度裁剪 | 所有模式保留 `trim`/`has_speech`；`vad.py` `TrimConfig.abs_floor` 默认 100；见 `configuration.md` 两份实测 |
 | C5 | `pyo3 auto-initialize` + 双份 Lib/DLLs（现状打包口径） | 关闭 auto-init，单份资源（**待实测**） | 失败则保留双份并记入坑位（见 §8） |
 
 ---

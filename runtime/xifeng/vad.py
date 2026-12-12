@@ -361,7 +361,8 @@ class TrimConfig:
     frame_ms: int = 30
     peak_ratio: float = 0.05     # 低于峰值 5%（≈ -26dB）视为静音
     noise_ratio: float = 3.0     # 低于噪声底（20 分位）3 倍也视为静音
-    abs_floor: int = 200         # int16 绝对值下限，防"全静音也算有声"
+    abs_floor: int = 100         # int16 绝对值下限，防"全静音也算有声"；
+                                 # 轻声实测 200 会过度裁剪（≈-26dB 就伤 CER），100 是甜点且仍挡 σ=80 底噪
     lead_ms: int = 200           # 句首额外保留
     tail_ms: int = 300           # 句尾额外保留（别切掉韵母尾音）
     min_speech_ms: int = 250     # 有声段短于此 → 不裁（可能是咳嗽/咔哒）

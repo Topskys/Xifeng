@@ -75,6 +75,7 @@ class Settings:
     vad_merge_gap_ms: int = 100           # 相邻语音段合并间隔
     trim_lead_ms: int = 200               # 首尾裁剪时句首保留
     trim_tail_ms: int = 300               # 首尾裁剪时句尾保留（韵母）
+    gate_abs_floor: int = 100             # trim/has_speech 共用绝对底噪门限；200 会过度裁轻声
 
     def as_dict(self) -> dict[str, str]:
         return {k: _encode(v) for k, v in asdict(self).items()}
@@ -204,6 +205,7 @@ def from_raw(raw: dict) -> Settings:
         vad_merge_gap_ms=_as_int(get("vad_merge_gap_ms"), DEFAULTS.vad_merge_gap_ms, 0, 2000),
         trim_lead_ms=_as_int(get("trim_lead_ms"), DEFAULTS.trim_lead_ms, 0, 2000),
         trim_tail_ms=_as_int(get("trim_tail_ms"), DEFAULTS.trim_tail_ms, 0, 2000),
+        gate_abs_floor=_as_int(get("gate_abs_floor"), DEFAULTS.gate_abs_floor, 0, 1000),
     )
 
 
@@ -275,4 +277,5 @@ def update(settings: Settings, **changes: object) -> Settings:
         vad_merge_gap_ms=max(0, min(2000, int(s.vad_merge_gap_ms))),
         trim_lead_ms=max(0, min(2000, int(s.trim_lead_ms))),
         trim_tail_ms=max(0, min(2000, int(s.trim_tail_ms))),
+        gate_abs_floor=max(0, min(1000, int(s.gate_abs_floor))),
     )

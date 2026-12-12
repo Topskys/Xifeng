@@ -70,6 +70,17 @@ fn prepare_embedded_python(resource: &std::path::Path, core_dir: &std::path::Pat
     if let Ok(p) = std::env::join_paths(paths) {
         std::env::set_var("PATH", p);
     }
+
+    // 方案 C：强制数据目录到 %LOCALAPPDATA%\Xifeng，绕过 Low IL 进程对 Medium 目录的写限制。
+    // 必须在 Python 引擎初始化前设好（pipeline 启动时读 IME_DATA_DIR 定位库/日志/配置）。
+    // WebView2 的 UDF 不放这里——主窗口与浮窗各自的 Builder 用 .data_directory() 显式指定
+    // （见 resolve_webview_data_dir），避免与环境变量的优先级竞争。
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let data_root = std::path::PathBuf::from(local).join("Xifeng");
+        std::env::set_var("IME_DATA_DIR", &data_root);
+        eprintln!("[shell] 数据目录：{}", data_root.display());
+    }
+
     eprintln!("[shell] 嵌入 Python 运行时：{}", plain);
 }
 
@@ -283,6 +294,9 @@ pub(crate) fn build_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     .visible(false)
     .inner_size(304.0, 36.0)
     .position(x, y)
+    // 与主窗口共用同一 WebView2 用户数据目录（同一 WebContext），否则浮窗会退回
+    // 默认 UDF（exe 同级），在安装目录再造一层 EBWebView。
+    .data_directory(resolve_webview_data_dir())
     .build()
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -335,16 +349,32 @@ fn resolve_model_dir(resource: &std::path::Path) -> String {
     resource.join("models").to_string_lossy().to_string()
 }
 
+/// WebView2 用户数据目录：`%LOCALAPPDATA%\Xifeng\EBWebView`。
+///
+/// 注意 WebView2 的语义是「传入的是**父目录**，真正 profile 落在其下的 `EBWebView` 子目录」
+/// ——实测传 `…\Xifeng\EBWebView\data` 会得到 `…\data\EBWebView`（多套一层）。
+/// 所以这里传 `%LOCALAPPDATA%\Xifeng`，最终 profile 才是干净的 `…\Xifeng\EBWebView`。
+///
+/// 安装目录若在 Low 完整性标签下（G24），写入受限，不能把 UDF 放 exe 同级；
+/// 统一放用户数据区，且主窗口与浮窗共用同一路径（Tauri 按 data_directory 分 WebContext，
+/// 相同路径才会复用同一个 WebView2 环境，不会在安装目录再造一层 `EBWebView`）。
+fn resolve_webview_data_dir() -> std::path::PathBuf {
+    let dir = if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        std::path::PathBuf::from(local).join("Xifeng")
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 fn main() {
-    // WebView2 数据目录 = exe 同级 EBWebView（便携：数据跟程序走）。
-    let ud = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("EBWebView")))
-        .unwrap_or_else(|| std::path::PathBuf::from("EBWebView"));
-    if let Some(parent) = ud.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &ud);
+    // WebView2 用户数据目录由各窗口 Builder 的 .data_directory() 显式指定（见
+    // resolve_webview_data_dir），这里不再设置 WEBVIEW2_USER_DATA_FOLDER 环境变量，
+    // 避免与环境变量覆盖参数时的时序/优先级竞争。
 
     let engine = std::sync::Arc::new(PythonEngine::new());
     let hook = hotkey::install();
@@ -385,6 +415,25 @@ fn main() {
                 let core_dir = resolve_core_dir(&resource);
                 let model_dir = resolve_model_dir(&resource);
                 prepare_embedded_python(&resource, std::path::Path::new(&core_dir));
+
+                // 显式创建主窗口，指定 WebView2 用户数据目录到 %LOCALAPPDATA%\Xifeng\EBWebView\data
+                // 这比环境变量更可靠，彻底避免安装目录双层 EBWebView
+                tauri::WebviewWindowBuilder::new(
+                    app.handle(),
+                    "main",
+                    tauri::WebviewUrl::App("/".into()),
+                )
+                .title("溪风")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(900.0, 600.0)
+                .resizable(true)
+                .center()
+                .decorations(false)
+                .transparent(false)
+                .shadow(true)
+                .theme(Some(tauri::Theme::Light))
+                .data_directory(resolve_webview_data_dir())
+                .build()?;
 
                 // 初始化嵌入式解释器（首次加载 SenseVoice / Silero + warmup，约 5–6s）。
                 // 放到后台线程：主窗口/托盘先起来（~1.5s），前端用 engine_ready 轮询，

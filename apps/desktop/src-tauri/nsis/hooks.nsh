@@ -13,8 +13,10 @@
     ${Else}
       StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Xifeng"
     ${EndIf}
-    SetOutPath "$INSTDIR"
   ${EndIf}
+  ; 覆盖安装：NSIS 默认会覆盖同名文件；不删除目录，避免误删用户手动放入的文件
+  ; 旧文件若被新版移除，安装包里自然没有，留着也无害；用户数据在 %LOCALAPPDATA%\Xifeng
+  SetOutPath "$INSTDIR"
 !macroend
 
 ; v2：根目录 python311.dll 只需在加载期被找到，不另存一份字节。
@@ -22,13 +24,17 @@
 ; 根目录不再需要 Lib/ 与 DLLs/：PYTHONHOME 指向 python\，pyo3 已关闭 auto-initialize。
 !macro NSIS_HOOK_POSTINSTALL
   SetOutPath "$INSTDIR"
-  ; python311.dll 用硬链接（零字节重复）；其余 DLL 直接复制到根目录供加载器解析。
+  ; python311.dll 用硬链接（零字节重复），PE 加载期由 exe 同级解析。
   Delete "$INSTDIR\python311.dll"
   System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\python311.dll", w "$INSTDIR\python\python311.dll", p 0) .r0'
   ${If} $0 == 0
     CopyFiles /SILENT "$INSTDIR\python\python311.dll" "$INSTDIR\python311.dll"
   ${EndIf}
-  CopyFiles /SILENT "$INSTDIR\python\python3.dll" "$INSTDIR\python3.dll"
+  ; VCRUNTIME140*.dll 必须落在 exe 同级：python311.dll 在**加载期**就依赖它，
+  ; 此时任何运行时 PATH / SetDllDirectoryW 都还没生效（那是 main 之后的事），
+  ; 只能靠「exe 目录 → System32 → 启动时 PATH」这条顺序命中。干净机器没有
+  ; VC++ 运行库时 System32 缺失，复制到根目录才是自包含的保证（G33）。
   CopyFiles /SILENT "$INSTDIR\python\vcruntime140.dll" "$INSTDIR\vcruntime140.dll"
   CopyFiles /SILENT "$INSTDIR\python\vcruntime140_1.dll" "$INSTDIR\vcruntime140_1.dll"
+  ; python3.dll（稳定 ABI 转发器）无人 import，留在 python\ 即可，不再复制到根目录。
 !macroend

@@ -11,22 +11,7 @@
     },
     "app": {
         "withGlobalTauri": true,
-        "windows": [
-            {
-                "label": "main",
-                "title": "溪风",
-                "width": 1280,
-                "height": 820,
-                "minWidth": 900,
-                "minHeight": 600,
-                "resizable": true,
-                "center": true,
-                "decorations": false,
-                "transparent": false,
-                "shadow": true,
-                "theme": "Light"
-            }
-        ],
+        "windows": [],
         "security": {
             "csp": null
         }

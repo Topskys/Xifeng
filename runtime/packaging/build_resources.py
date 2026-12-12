@@ -32,6 +32,39 @@ BASE = Path(sys.base_prefix)
 LEGACY_FILES: set[str] = set()
 BASE_DLLS = ("python311.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
+# 只服务开发/构建/已退役功能，不进安装包。Python 产物（build.py）不受影响。
+# 实测：这些约占 site-packages 的 60MB，且 llama_cpp 是 0.4.0 已移除的 LLM 纠错链。
+PRUNE_NAMES: set[str] = {
+    "pip", "setuptools", "PyInstaller", "_pyinstaller_hooks_contrib", "altgraph",
+    "pytest", "_pytest", "pluggy", "iniconfig", "pygments", "maturin",
+    "packaging", "py.py", "llama_cpp", "bin", "lib", "include",
+    "webview", "pythonnet", "pystray", "clr.py", "clr_loader", "proxy_tools",
+    "pefile.py", "peutils.py", "ordlookup", "sounddevice.py", "_sounddevice.py",
+    "_sounddevice_data", "_virtualenv.pth", "_virtualenv.py",
+}
+# 与 native/ 逐字节重复的 sherpa DLL：bootstrap.py 已先 add_dll_directory(native/)，
+# 实测删掉后 import + 真实推理均正常。
+SHERPA_DUP_DLLS = (
+    "onnxruntime.dll", "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll",
+)
+
+
+def _prune_site_packages(site: Path) -> None:
+    """从拷贝出的 site-packages 剔除开发/重复内容（原地操作，不改 uv 环境）。"""
+    for child in list(site.iterdir()):
+        name = child.name
+        if name in PRUNE_NAMES or (
+            name.endswith(".dist-info")
+            and name.split("-")[0] in {n.split("-")[0] for n in PRUNE_NAMES}
+        ):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+    lib = site / "sherpa_onnx" / "lib"
+    for dll in SHERPA_DUP_DLLS:
+        (lib / dll).unlink(missing_ok=True)
+
 
 def _rm(path: Path) -> None:
     if path.exists():
@@ -62,7 +95,9 @@ def build(clean: bool) -> None:
     _copy_tree(BASE / "DLLs", py / "DLLs")
     _copy_tree(BASE / "Lib", py / "Lib")
     site = VENV / "Lib" / "site-packages"
-    _copy_tree(site, py / "Lib" / "site-packages")
+    site_dst = py / "Lib" / "site-packages"
+    _copy_tree(site, site_dst)
+    _prune_site_packages(site_dst)  # 只改拷贝，不动 uv 环境
 
     native = OUT / "native"
     native.mkdir(parents=True, exist_ok=True)

@@ -127,7 +127,7 @@ function MainShell() {
       <div className="flex h-full flex-col">
         <WindowTopBar />
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          正在连接本地服务…
+          语音引擎加载中…
         </div>
       </div>
     )

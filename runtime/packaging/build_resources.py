@@ -82,6 +82,13 @@ def build(clean: bool) -> None:
             continue
         shutil.copy2(f, dst_pkg / f.name)
 
+    # 预编译 __pycache__：安装目录（Program Files）通常不可写，运行时无法生成 .pyc，
+    # 30 个模块每次启动都现编译（实测 import 约 2s）。随包带上 cpython-311 字节码，
+    # 启动直接加载，省掉这部分编译开销。
+    import compileall
+    if not compileall.compile_dir(str(dst_pkg), quiet=1, force=True):
+        print("[resources] ⚠ 预编译失败，启动时会退回现编译", file=sys.stderr)
+
     print(f"[resources] 完成：{py.relative_to(REPO)} / {native.relative_to(REPO)} / {runtime_dir.relative_to(REPO)}")
     print("[resources] 根目录 python311.dll 由 NSIS 钩子硬链接到 python/python311.dll")
 

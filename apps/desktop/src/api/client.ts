@@ -17,6 +17,20 @@ import type {
 } from "./types.ts"
 import { STREAM_EVENT } from "./types.ts"
 
+/** 引擎初始化移到后台线程后，py_call 必须等就绪；否则壳直接回 ENGINE_INITIALIZING。
+ *  轮询纯 Rust 状态（engine_ready，不取 GIL），每 100ms 一次，最多 30s。
+ *  旧壳没有这条命令时立即放弃等待并照常调用，保持向后兼容。 */
+async function waitForEngine(invoke: NonNullable<typeof tauriInvoke>): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    try {
+      if (await invoke("engine_ready")) return
+    } catch {
+      return // 旧壳无此命令：视为已就绪
+    }
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
+
 async function call<T>(path: string, params: Record<string, unknown> = {}): Promise<T> {
   const route = ROUTES[path]
   if (!route) throw new Error(`未登记的端点：${path}`)
@@ -27,6 +41,7 @@ async function call<T>(path: string, params: Record<string, unknown> = {}): Prom
     if (path === "/api/autostart") {
       return unwrapIpc<T>(await invoke("autostart_cmd", params))
     }
+    await waitForEngine(invoke)
     // P2-① 设置热更：保存成功后让壳重新读 settings（下一次语音会话生效）。
     // 旧壳没有这条命令时忽略——改设置仍可用，重启后生效。
     if (route.method === "settings_save" || route.method === "settings_reset") {

@@ -119,6 +119,13 @@ fn get_level() -> f64 {
     LEVEL_FIXED.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10000.0
 }
 
+/// 引擎是否已完成初始化。纯 Rust 侧状态，不取 GIL——初始化期间也能立刻回答，
+/// 前端据此显示"语音引擎加载中"而不是卡在 py_call 上。
+#[tauri::command]
+fn engine_ready(engine: State<'_, std::sync::Arc<PythonEngine>>) -> bool {
+    engine.ready()
+}
+
 /// 前端唯一入口：把一次方法调用透传给 Python 核（用于设置/历史/模型等管理接口）。
 #[tauri::command]
 async fn py_call(
@@ -129,6 +136,11 @@ async fn py_call(
     use pyo3::prelude::*;
     use pyo3::types::PyDict;
 
+    // 初始化在后台线程进行，约需 5–6s（import + 模型加载 + warmup）。
+    // 此时若让 py_call 进去拿 GIL，前端会一直挂住；直接回错误让调用方重试。
+    if !_engine.ready() {
+        return Err("ENGINE_INITIALIZING".to_string());
+    }
     tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
         Python::with_gil(|py| -> PyResult<serde_json::Value> {
             let pipeline = py.import("xifeng.pipeline")?;
@@ -344,6 +356,7 @@ fn main() {
             py_call,
             voice_test,
             get_level,
+            engine_ready,
             voice_reload_settings,
             autostart::autostart_cmd,
             commands::on_utterance,
@@ -373,10 +386,25 @@ fn main() {
                 let model_dir = resolve_model_dir(&resource);
                 prepare_embedded_python(&resource, std::path::Path::new(&core_dir));
 
-                // 初始化嵌入式解释器（首次加载 SenseVoice / Silero / Qwen 并 warmup）。
+                // 初始化嵌入式解释器（首次加载 SenseVoice / Silero + warmup，约 5–6s）。
+                // 放到后台线程：主窗口/托盘先起来（~1.5s），前端用 engine_ready 轮询，
+                // 加载期间 py_call 直接回 ENGINE_INITIALIZING，不再让 UI 卡住。
                 // 模型缺失时只降级报错，不阻断 UI / 托盘 / 设置（无模型不识别）。
-                if let Err(e) = engine.init(&core_dir, model_dir) {
-                    eprintln!("[shell] ⚠ Python 引擎初始化失败：{e}（语音不可用，界面仍可用）");
+                {
+                    let engine = std::sync::Arc::clone(&engine);
+                    let core_dir = core_dir.clone();
+                    let model_dir = model_dir.clone();
+                    std::thread::Builder::new()
+                        .name("python-init".into())
+                        .spawn(move || {
+                            match engine.init(&core_dir, model_dir) {
+                                Ok(()) => eprintln!("[shell] Python 引擎就绪"),
+                                Err(e) => eprintln!(
+                                    "[shell] ⚠ Python 引擎初始化失败：{e}（语音不可用，界面仍可用）"
+                                ),
+                            }
+                        })
+                        .ok();
                 }
 
                 // 录音浮窗（D16：webview 浮窗，Tk 截图模糊方案退役）：

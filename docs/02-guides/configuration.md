@@ -70,6 +70,29 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 实测权衡：2s/5s 约 35% CER、首段 3.5–4.5s；1s/1.2s 约 47% CER、首段约 2.2s。
 SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
 
+### 场景建议值：关闭 VAD + 开启流式（编码硬切）
+
+没有 VAD 就没有静音边界这个唯一能保住音节完整的信号，切点必然落在词内部，
+所以**硬切比 VAD 切更需要长度补偿**：VAD 切 2s 够用，硬切建议 2.5s。推荐配置：
+
+```json
+{
+  "vad_enabled": false,
+  "streaming_enabled": true,
+  "stream_check_ms": 200,
+  "stream_min_segment_ms": 2500,
+  "stream_max_segment_ms": 5000
+}
+```
+
+- **`stream_min_segment_ms: 2500`**：G47 准确率最好的流式组就是 2.5s 强切（CER 35.3%）；
+  2s 是勉强可用下限，1s 以下 CER 约 47%。
+- **`stream_max_segment_ms: 5000`**：对齐 5s 黄金用例，ASR 约 350ms，仍在 P95 ≤1500ms 预算内。
+- **`stream_check_ms: 200`**：只决定何时检查 pending，不决定切片长度。
+- **不要关 `has_speech` 硬门**：这里关的只是按句切段，静音硬门常驻，否则底噪喂 ASR 会幻觉（C4）。
+
+> 关 VAD 换不到更短的切段，只会丢掉边界信号；真要 1s 级切段还不出错，只能换流式 ASR 后端。
+
 ## 模型准备
 
 统一根：`%LOCALAPPDATA%\Xifeng\models\{asr,vad}`。不要把模型提交进仓库。

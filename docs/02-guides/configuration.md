@@ -62,7 +62,8 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 | `stream_min_segment_ms` | 2000 | 200–10000 | 流式最短切段。800ms/1s 只保证"能出字"，CER 约 45–47%；2s 是可用下限 |
 | `stream_max_segment_ms` | 5000 | 200–20000 | 未闭合连续语音的强制切上限；超过 5s ASR 延迟明显上升 |
 | `vad_close_ms` | 128 | 30–1000 | 流式 VAD 静音闭合毫秒（≈4 帧）。句级 512ms 太钝，说话中不闭合 |
-| `vad_merge_gap_ms` | 100 | 0–2000 | 相邻语音段合并间隔 |
+| `vad_merge_gap_ms` | 100 | 0–2000 | 相邻语音段合并间隔；短于此的停顿**不切开**（VAD 内部切分用） |
+| `vad_min_speech_ms` | 0 | 0–2000 | 有声段短于此才丢弃；**0 = 保留全部有声段（默认）**。改成 >0 才会丢短段 |
 | `trim_lead_ms` | 200 | 0–2000 | 首尾裁剪时句首保留（防切起音） |
 | `trim_tail_ms` | 300 | 0–2000 | 句尾保留（防切韵母） |
 | `gate_abs_floor` | 100 | 0–1000 | `trim`/`has_speech` 共用的绝对底噪门限（int16）。原 200 会过度裁剪轻声（≈-26dB 就伤 CER）；100 仍挡 σ=80 底噪 |
@@ -71,6 +72,17 @@ LLM 纠错/改写功能已于 0.4.0 移除，无需任何纠错模型。旧配�
 里是共用的音频质量门，**任何模式都过这两道门**（静音硬门常驻，符合 C4）。
 实测权衡：2s/5s 约 35% CER、首段 3.5–4.5s；1s/1.2s 约 47% CER、首段约 2.2s。
 SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
+
+**两层"切"不要混**（这是常见误解）：
+
+| 层 | 在哪 | 做什么 | ASR 次数 |
+|---|---|---|---|
+| VAD 内部切分 | `vad.py` `segment()` / `_finalize()`，`prepare_pcm` 调用 | 在**一段音频内部**检测长静音、切出有声段、合并短间隔（<`vad_merge_gap_ms`）、加 padding，然后 `rebuild()` **拼回一条 PCM** | 该段仍只 ASR 一次 |
+| 流式切段 | Rust `voice.rs` `spawn_feeder` | feeder 每 100ms drain 进 `pending`，按 `stream_check_ms` 检查节奏、`stream_min_segment_ms`/`stream_max_segment_ms` **时间阈值**决定何时切一段 | 每段各调一次 `transcribe_audio` |
+
+也就是说：**VAD 不决定流式切点**。当前流式切割完全由 Rust 侧按 pending 长度（时间）驱动，
+没有把 VAD 边界信号回传给壳；VAD 只在每段送进 ASR 前做"段内清洗"（去长静音再拼回）。
+`vad_close_ms` 只影响 VAD 段内静音判定（`end_frames`），不是流式切段时间。
 
 ### 场景建议值：关闭 VAD + 开启流式（编码硬切）
 
@@ -83,7 +95,9 @@ SenseVoice 是 offline 模型，没有"又短又准"的切段长度。
   "streaming_enabled": true,
   "stream_check_ms": 200,
   "stream_min_segment_ms": 2500,
-  "stream_max_segment_ms": 5000
+  "stream_max_segment_ms": 5000,
+  "vad_min_speech_ms": 0,
+  "vad_merge_gap_ms": 100
 }
 ```
 

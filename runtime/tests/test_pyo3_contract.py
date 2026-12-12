@@ -175,6 +175,38 @@ def test_gate_abs_floor_is_configurable(
     assert seen and all(v == 77 for v in seen)
 
 
+def test_vad_segment_params_configurable(
+    engine_stub: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: ANN001
+) -> None:
+    """vad_merge_gap_ms / vad_min_speech_ms 从 config.json 透传进 VadConfig。"""
+    (tmp_path / "data" / "config.json").write_text(
+        json.dumps({
+            "language": "en",
+            "threads": 2,
+            "use_itn": False,
+            "vad_merge_gap_ms": 88,
+            "vad_min_speech_ms": 77,
+        }),
+        encoding="utf-8",
+    )
+    seen: list[vadlib.VadConfig] = []
+    original = vadlib.VadConfig
+
+    def capture(**kwargs):  # noqa: ANN001, ANN202
+        cfg = original(**kwargs)
+        if kwargs:  # 跳过 transcribe_audio 里的无参 base_vad_cfg
+            seen.append(cfg)
+        return cfg
+
+    monkeypatch.setattr(vadlib, "VadConfig", capture)
+    pipeline.initialize("models")
+    pcm = (np.sin(np.arange(4000) / 20) * 10000).astype(np.int16)
+    pipeline.transcribe_audio(pcm, 16000)
+    assert seen
+    assert all(cfg.merge_gap_ms == 88 for cfg in seen)
+    assert all(cfg.min_speech_ms == 77 for cfg in seen)
+
+
 def test_correct_text_is_identity_noop(engine_stub: dict) -> None:  # noqa: ANN001
     """LLM 纠错已移除：恒等返回原文，既不加载模型也不调用 correction.correct。"""
     pipeline.initialize("models")

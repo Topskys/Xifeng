@@ -438,6 +438,7 @@ class _Engine:
         self.stream_max_segment_ms = 5000
         self.vad_close_ms = 128
         self.vad_merge_gap_ms = 100
+        self.vad_min_speech_ms = 0  # 0=保留全部有声段；>0 才丢弃更短的段
         self.trim_lead_ms = 200
         self.trim_tail_ms = 300
         # trim/has_speech 共用的绝对底噪门限（轻声实测：200 过度裁剪，100 是甜点）
@@ -486,6 +487,7 @@ class _Engine:
         )
         self.vad_close_ms = int(getattr(s, "vad_close_ms", 128))
         self.vad_merge_gap_ms = int(getattr(s, "vad_merge_gap_ms", 100))
+        self.vad_min_speech_ms = int(getattr(s, "vad_min_speech_ms", 0))
         self.trim_lead_ms = int(getattr(s, "trim_lead_ms", 200))
         self.trim_tail_ms = int(getattr(s, "trim_tail_ms", 300))
         self.gate_abs_floor = int(getattr(s, "gate_abs_floor", 100))
@@ -589,6 +591,7 @@ class _Engine:
                     sample_rate=sample_rate,
                     end_frames=end_frames,
                     merge_gap_ms=self.vad_merge_gap_ms,
+                    min_speech_ms=self.vad_min_speech_ms,
                 )
                 trim_cfg = vadlib.TrimConfig(
                     lead_ms=self.trim_lead_ms,

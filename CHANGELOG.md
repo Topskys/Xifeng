@@ -1,3 +1,45 @@
+## [0.4.0](https://github.com/Topskys/Xifeng/compare/v0.3.0...v0.4.0) (2026-12-12)
+
+### ⚠ BREAKING CHANGES
+
+* 单进程 PyO3 嵌入替代 IPC sidecar
+
+### Features
+
+* 编码硬切绕过VAD门 ([4907e5a](https://github.com/Topskys/Xifeng/commit/4907e5a58b8217fba5728b76d0750feb1e534185))
+* 单进程 PyO3 嵌入替代 IPC sidecar ([e84eb79](https://github.com/Topskys/Xifeng/commit/e84eb792b5c2c75a05d1a583897e15e512e3ad96))
+* 非流式持续收音按长度分段识别 ([cbf921c](https://github.com/Topskys/Xifeng/commit/cbf921c4cadc373362206a2ee910ba6321db8001))
+* 切段与VAD阈值改为config可手改 ([63e840e](https://github.com/Topskys/Xifeng/commit/63e840e35eaf53bf67242a18c5dd331a94e9bae0))
+* event-driven commit and vad toggle ([868c635](https://github.com/Topskys/Xifeng/commit/868c635531b1cde913e21e699ae9d77166bc58ed))
+* VAD段参数写入config可自定义 ([0a6530e](https://github.com/Topskys/Xifeng/commit/0a6530ea9247573289640d27644de9ed2954edf2))
+
+### Bug Fixes
+
+* 回退门绕过改调底噪阈值100 ([fe89096](https://github.com/Topskys/Xifeng/commit/fe89096e74272e04af19f3e12fe23bf79678092e))
+* 接通config术语表到POST_ASR链 ([786a0cd](https://github.com/Topskys/Xifeng/commit/786a0cd46bac3dda2c6ec7f0c329038d2cacf476))
+* **audio:** 静音不再送 ASR 产生幻觉 ([53c9004](https://github.com/Topskys/Xifeng/commit/53c90041cc794ff3bb89f28d258a8d4cefdd2d58))
+* **config:** 原子写不再无限重试挂死 ([cc8f554](https://github.com/Topskys/Xifeng/commit/cc8f554d06faa56eb52217aa8a7fcb3e0a521288))
+* **frontend:** 修复传输层检查脚本 ([2e52052](https://github.com/Topskys/Xifeng/commit/2e52052c56d035359af984e12af49cd3213b5f50))
+* **hotkey:** 会话开始清空残留按键 ([e3cc63d](https://github.com/Topskys/Xifeng/commit/e3cc63dc0829e480361deeca69d060e6228a31d2))
+* **shell:** bootstrap 返回对象不再卡连接 ([a18ae3e](https://github.com/Topskys/Xifeng/commit/a18ae3e8e412f7d3c46be82b35812d2034db7a32))
+* streaming segments and vad short drops ([e3d7903](https://github.com/Topskys/Xifeng/commit/e3d790365fe6a6b7fb0d2c55d111034bc2a9bf5e))
+* **ui:** 浮窗句柄未就绪时等待 ([fb5fd50](https://github.com/Topskys/Xifeng/commit/fb5fd50034fa6d56ee9c0299f196f91d52e9f031))
+* **ui:** 音量改轮询，动效不再延迟 ([1d65285](https://github.com/Topskys/Xifeng/commit/1d652853b80794438b21db1e682242fd05ab64bc))
+* **vad:** 加大收段间隔并把首尾交给裁剪 ([c182c69](https://github.com/Topskys/Xifeng/commit/c182c69237f12b04f330a462d6de148c085b9cce))
+* **vad:** 收段静音默认改为 512ms ([f2b7872](https://github.com/Topskys/Xifeng/commit/f2b78725bf820ed2f41f519957f93bed2295c787))
+* **voice:** 按下即喂送，不再等松手 ([5cecef0](https://github.com/Topskys/Xifeng/commit/5cecef0e33cc2cdaa6169f00c22c3e8a239d2e23))
+* **voice:** 浮窗重算位置并自愈，失败留痕 ([68eb179](https://github.com/Topskys/Xifeng/commit/68eb17928813f819a0897d1bf59ef7aed97acbce))
+* **voice:** 流式会话补聚合记账 ([21fcaf9](https://github.com/Topskys/Xifeng/commit/21fcaf9441a2d80eb9fc24e689c526e218f7f0ff))
+* **voice:** 流式注入丢字与出字延迟 ([0d84173](https://github.com/Topskys/Xifeng/commit/0d841730040d1c7745ef741819481f0e22d4b921))
+* **voice:** 松手不再被误判为作废 ([4ca392f](https://github.com/Topskys/Xifeng/commit/4ca392fb2a61ec2f0dcc7921f67eeedf2ee1de5b))
+* **voice:** show 后回读 is_visible 留痕 ([255fa27](https://github.com/Topskys/Xifeng/commit/255fa277152b42737b24e4dc7ac480c357999296))
+
+### Performance Improvements
+
+* 后台初始化引擎并预编译字节码 ([0544ad6](https://github.com/Topskys/Xifeng/commit/0544ad60818d15dcc616b5a96710fb7f4ce68582))
+* **asr:** 流式收段 512→256ms 评估 250→100ms ([da8ed37](https://github.com/Topskys/Xifeng/commit/da8ed37c3a2d18fb7b127ccc73414c6c01dbf69d))
+* **shell:** 喂送窗口 40ms 改 100ms ([b9d8740](https://github.com/Topskys/Xifeng/commit/b9d8740b34ca78b64f3173e4e2546ee7b826716a))
+* **voice:** 流式喂送 50→100ms 评估 50→200ms ([548728a](https://github.com/Topskys/Xifeng/commit/548728a012e71e1e761f2b5cab2613ff0f7c4fd7))
 ## Unreleased（v2 设计已裁决，代码待实施）
 
 > 仅记录设计裁决，不代表已实现；落地清单见 `docs/00-process/single-process-redesign.md` §12。
